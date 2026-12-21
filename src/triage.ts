@@ -39,6 +39,15 @@ const LEADING_TIMESTAMP =
 const ERROR_LINE =
   /(\b(error|errors|fail|failed|failure|exception|panic|fatal|traceback|timed out|timeout|refused|ECONNRESET|ENOTFOUND|ENOENT|EACCES|ERESOLVE|OOMKilled|out of memory|segmentation fault|exit code [1-9]\d*|exited with code [1-9]\d*|assert)\b|[a-z](Error|Exception)\b)/i;
 
+// Lines that name a concrete error, used to pick the headline
+const STRONG_ERROR =
+  /([a-z](Error|Exception)\b|\bERR!|^error\b|\berror(\[\w+\])?:|^FAIL\b|^FAILED\b|^--- FAIL|panic:|fatal:|Traceback)/i;
+
+// A question the user typed above the pasted log ("Why did this build fail?")
+function isQuestion(line: string): boolean {
+  return line.endsWith("?") && line.length < 200;
+}
+
 // Summary lines such as "0 failed" or "errors: 0" are not failures
 const FALSE_POSITIVE =
   /\b(0 (failed|errors?|failures?)|errors?:\s*0|failures?:\s*0|no errors?)\b/i;
@@ -124,14 +133,17 @@ export function extractSignature(rawLog: string): FailureSignature {
     if (
       ERROR_LINE.test(trimmed) &&
       !FALSE_POSITIVE.test(trimmed) &&
+      !isQuestion(trimmed) &&
       keyLines.length < 12
     ) {
       keyLines.push(trimmed.slice(0, 300));
     }
   }
 
-  // "Process completed with exit code 1" is the least useful headline, so prefer anything else
+  // Prefer a specific error ("npm ERR! code ERESOLVE", "TypeError: ...") over a
+  // generic one, and "Process completed with exit code 1" least of all
   const headline =
+    keyLines.find((l) => STRONG_ERROR.test(l)) ??
     keyLines.find((l) => !/exit code|exited with code/i.test(l)) ??
     keyLines[0] ??
     lines.find((l) => l.trim())?.trim() ??

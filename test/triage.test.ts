@@ -71,3 +71,16 @@ test("compactLog keeps errors and drops noise in long logs", () => {
 test("compactLog leaves short messages unchanged", () => {
   assert.equal(compactLog("why is my build red?"), "why is my build red?");
 });
+
+test("extractSignature skips the user's question above the log", () => {
+  const sig = extractSignature(
+    [
+      "Why did this build fail?",
+      "npm ERR! code ERESOLVE",
+      "npm ERR! ERESOLVE unable to resolve dependency tree",
+      "##[error]Process completed with exit code 1."
+    ].join("\n")
+  );
+  assert.equal(sig.headline, "npm ERR! code ERESOLVE");
+  assert.ok(!sig.keyLines.includes("Why did this build fail?"));
+});

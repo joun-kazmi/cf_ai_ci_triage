@@ -18,6 +18,7 @@ import {
   similarity
 } from "./triage";
 import { SEED_INCIDENTS } from "./seed";
+import { withToolCallFix } from "./ai-stream-fix";
 
 const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 
@@ -163,7 +164,7 @@ export class ChatAgent extends AIChatAgent<Env> {
 
   async onChatMessage(_onFinish: unknown, options?: OnChatMessageOptions) {
     const workersai = createWorkersAI({
-      binding: this.env.AI
+      binding: withToolCallFix(this.env.AI)
     });
 
     const result = streamText({
