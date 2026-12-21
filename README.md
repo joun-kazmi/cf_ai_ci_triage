@@ -1,245 +1,111 @@
-# Agent Starter
+# cf_ai_ci_triage
 
-![npm i agents command](./npm-agents-banner.svg)
+An AI agent that triages failing CI/CD builds, running entirely on Cloudflare.
 
-<a href="https://deploy.workers.cloudflare.com/?url=https://github.com/cloudflare/agents-starter"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare"/></a>
+Paste a failing CI log (GitHub Actions, Jenkins, GitLab, or plain test output) into the chat. The agent pulls out the real error lines, checks its memory for similar failures your team has already solved, and returns a category, likely root cause and suggested fix. When you confirm the diagnosis, it saves it (after you approve), so the next engineer who hits the same failure gets the answer right away.
 
-A starter template for building AI chat agents on Cloudflare, powered by the [Agents SDK](https://developers.cloudflare.com/agents/).
+**Live demo:** _coming soon (deploy link)_
 
-Uses Workers AI (no API key required), with tools for weather, timezone detection, calculations with approval, task scheduling, and vision (image input).
+## Why this problem
 
-## Quick start
+On most teams a red build means someone scrolls through 3,000 lines of log, finds the one error line, and then asks in Slack whether anyone has seen it before. Often someone has, but the answer is stuck in a thread. This agent turns those answers into team memory and does the scrolling for you.
+
+## How it meets the assignment requirements
+
+| Requirement             | How it is built                                                                                                                                                                                                                             |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| LLM                     | **Llama 3.3 70B** (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`) on Workers AI, using tool calling                                                                                                                                            |
+| Workflow / coordination | **Agents SDK** `AIChatAgent` on a **Durable Object** coordinates the chat and the tools. Saving to memory is a human-in-the-loop step (the user must approve). _Planned:_ a **Cloudflare Workflow** for the multi-step triage (see Roadmap) |
+| User input via chat     | React chat UI served as Workers static assets, streaming over WebSocket                                                                                                                                                                     |
+| Memory / state          | **Durable Object SQLite**: chat history plus an `incidents` table of confirmed diagnoses. _Planned:_ **Vectorize** for semantic search                                                                                                      |
+
+## Documentation
+
+| Document                                 | Contents                                                                           |
+| ---------------------------------------- | ---------------------------------------------------------------------------------- |
+| [docs/DESIGN.md](./docs/DESIGN.md)       | Components, request flow, log parsing, data model, tools, prompt, security, limits |
+| [docs/DECISIONS.md](./docs/DECISIONS.md) | Design decisions with the reasons and trade-offs behind each                       |
+| [docs/TESTING.md](./docs/TESTING.md)     | Unit tests, live test script, and results of the first live run                    |
+| [docs/ROADMAP.md](./docs/ROADMAP.md)     | Next steps (Workflow, Vectorize, deploy) and what done looks like                  |
+| [docs/ROLLOUT.md](./docs/ROLLOUT.md)     | How to roll this out to an engineering organisation, metrics and risks             |
+| [PROMPTS.md](./PROMPTS.md)               | AI prompts used to build the project                                               |
+
+## Architecture
+
+```
+Browser (React chat)
+   │  WebSocket
+   ▼
+Worker ── routeAgentRequest ──► ChatAgent (Durable Object, one per user/session)
+                                   │
+                                   ├─ Llama 3.3 on Workers AI (streamText + tools)
+                                   │
+                                   ├─ tool: extractFailureSignature  → deterministic log parser (src/triage.ts)
+                                   ├─ tool: searchPastIncidents      → SQLite incidents table, similarity ranking
+                                   ├─ tool: saveIncident             → needs user approval, then INSERT
+                                   └─ tool: getFailureStats          → GROUP BY category
+```
+
+### Design decisions
+
+- **Parse the log in code, reason with the LLM.** Finding error lines, failing test names and exit codes is done by `src/triage.ts` with regular expressions. This is fast, free and testable. The LLM gets clean signals and does what it is good at: explaining the cause and suggesting a fix.
+- **Long logs are compacted before they reach the model.** CI logs can be thousands of lines. `compactLog` keeps the head, the tail and each error line with two lines of context, and drops the rest, so a large log fits in the model's context window.
+- **Signatures are normalized.** IP addresses, ids, hashes, line numbers and file paths change between runs, so they are replaced with placeholders. This lets two runs of the same failure match each other.
+- **A human approves every write to memory.** A wrong diagnosis saved to memory would mislead the next engineer, so `saveIncident` uses `needsApproval` and the user must confirm it in the UI.
+- **A small fix for doubled streaming output.** In live testing, Llama 3.3 replies and tool arguments arrived doubled ("npmnpm ERR ERR!!"), so every tool call failed. The cause: each streamed chunk from Workers AI carries every piece twice, in the OpenAI-style `choices[0].delta` and in legacy top-level `response` / `tool_calls` fields, and `workers-ai-provider` 3.x reads both. `src/ai-stream-fix.ts` wraps the AI binding and drops the legacy copy. It has unit tests built from the real chunk shape.
+- **One Durable Object per session.** This gives strong consistency for state and memory without a separate database. A team-wide memory would move the incidents table to a shared Durable Object or D1 (see Roadmap).
+
+## Running it locally
+
+Requirements: Node.js 20 or newer (tests use Node 24's built-in TypeScript support), and a free Cloudflare account. Workers AI has no local simulator, so local development calls the real model through your account.
 
 ```bash
-npx create-cloudflare@latest --template cloudflare/agents-starter
-cd agents-starter
 npm install
+npx wrangler login     # once, opens a browser to log in to Cloudflare
 npm run dev
 ```
 
-> **Cloudflare authentication is required to run locally.** This template uses
-> Workers AI with `"ai": { "remote": true }` in `wrangler.jsonc`, and Workers AI
-> has no local simulator — so `npm run dev` opens a remote proxy session against
-> Cloudflare and needs you to be authenticated. Either run `wrangler login` once
-> in an interactive terminal, or set a `CLOUDFLARE_API_TOKEN` environment
-> variable (e.g. in a `.env` file). No third-party (OpenAI/Anthropic) key is
-> needed, but a Cloudflare login is.
+Open http://localhost:5173 and click **Try a sample failing log**, or paste your own CI log.
 
-Open [http://localhost:5173](http://localhost:5173) to see your agent in action.
+Things to try:
 
-Try these prompts to see the different features:
+- Paste a log with `npm ERR! ERESOLVE`. It should match a past dependency incident from memory.
+- Paste a log ending in `exit code 137`. It should be diagnosed as out of memory, not a code bug.
+- Confirm a diagnosis and approve the save, then paste a similar log. It should now be found in memory.
+- Ask "What breaks our builds most often?"
 
-- **"What's the weather in Paris?"** — server-side tool (runs automatically)
-- **"What timezone am I in?"** — client-side tool (browser provides the answer)
-- **"Calculate 5000 \* 3"** — approval tool (asks you before running)
-- **"Remind me in 5 minutes to take a break"** — scheduling
-- **Drop an image and ask "What's in this image?"** — vision (image understanding)
-
-## Project structure
-
-```
-src/
-  server.ts    # Chat agent with tools and scheduling
-  app.tsx      # Chat UI built with Kumo components
-  client.tsx   # React entry point
-  styles.css   # Tailwind + Kumo styles
-```
-
-## What's included
-
-- **AI Chat** — Streaming responses powered by Workers AI via `AIChatAgent`
-- **Image input** — Drag-and-drop, paste, or click to attach images for vision-capable models
-- **Three tool patterns** — server-side auto-execute, client-side (browser), and human-in-the-loop approval
-- **Scheduling** — one-time, delayed, and recurring (cron) tasks
-- **Reasoning display** — shows model thinking as it streams, collapses when done
-- **Debug mode** — toggle in the header to inspect raw message JSON for each message
-- **Kumo UI** — Cloudflare's design system with dark/light mode
-- **Real-time** — WebSocket connection with automatic reconnection and message persistence
-
-## Making it your own
-
-### Name your project
-
-Update the name in `package.json` and `wrangler.jsonc` — the `name` in `wrangler.jsonc` becomes your deployed Worker's URL (`<name>.<subdomain>.workers.dev`).
-
-### Change the system prompt
-
-Edit the `system` string in `server.ts` to give your agent a different personality or focus area. This is the most impactful single change you can make.
-
-### Replace the demo tools with real ones
-
-The starter ships with demo tools (`getWeather` returns random data, `calculate` does basic arithmetic). Replace them with real implementations:
-
-```ts
-// In server.ts, replace a demo tool with a real API call:
-getWeather: tool({
-  description: "Get the current weather for a city",
-  inputSchema: z.object({ city: z.string() }),
-  execute: async ({ city }) => {
-    const res = await fetch(`https://api.weather.example/${city}`);
-    return res.json();
-  }
-}),
-```
-
-### Add your own tools
-
-Add new tools to the `tools` object in `server.ts`. There are three patterns:
-
-```ts
-// Auto-execute: runs on the server, no user interaction
-myTool: tool({
-  description: "...",
-  inputSchema: z.object({ /* ... */ }),
-  execute: async (input) => { /* return result */ }
-}),
-
-// Client-side: no execute function, browser provides the result
-// Handle it in app.tsx via the onToolCall callback
-browserTool: tool({
-  description: "...",
-  inputSchema: z.object({ /* ... */ })
-}),
-
-// Approval: add needsApproval to gate execution
-sensitiveTool: tool({
-  description: "...",
-  inputSchema: z.object({ /* ... */ }),
-  needsApproval: async (input) => true, // or conditional logic
-  execute: async (input) => { /* runs after approval */ }
-}),
-```
-
-### Customize scheduled task behavior
-
-When a scheduled task fires, `executeTask` runs on the server. It does its work and then uses `this.broadcast()` to notify connected clients (shown as a toast notification in the UI). Replace it with your own logic:
-
-```ts
-async executeTask(description: string, task: Schedule<string>) {
-  // Do the actual work
-  await sendEmail({ to: "user@example.com", subject: description });
-
-  // Notify connected clients
-  this.broadcast(
-    JSON.stringify({ type: "scheduled-task", description, timestamp: new Date().toISOString() })
-  );
-}
-```
-
-> **Why `broadcast()` instead of `saveMessages()`?** Injecting into chat history can cause the AI to see the notification as new context and re-trigger the same task in a loop. `broadcast()` sends a one-off event that the client displays separately from the conversation.
-
-### Remove scheduling
-
-If you don't need scheduling, remove `scheduleTask`, `getScheduledTasks`, and `cancelScheduledTask` from the tools object, the `executeTask` method, and the schedule-related imports (`getSchedulePrompt`, `scheduleSchema`, `Schedule`).
-
-### Add state beyond chat messages
-
-Use `this.setState()` and `this.state` for real-time state that syncs to all connected clients. See [Store and sync state](https://developers.cloudflare.com/agents/api-reference/store-and-sync-state/).
-
-### Add callable methods
-
-Expose agent methods as typed RPC that your client can call directly:
-
-```ts
-import { callable } from "agents";
-
-export class ChatAgent extends AIChatAgent<Env> {
-  @callable()
-  async getStats() {
-    return { messageCount: this.messages.length };
-  }
-}
-
-// Client-side:
-const stats = await agent.call("getStats");
-```
-
-See [Callable methods](https://developers.cloudflare.com/agents/api-reference/callable-methods/).
-
-### Connect to MCP servers
-
-Add external tools from MCP servers:
-
-```ts
-async onChatMessage(onFinish, options) {
-  // Connect to an MCP server
-  await this.mcp.connect("https://my-mcp-server.example/sse");
-
-  const result = streamText({
-    // ...
-    tools: {
-      ...myTools,
-      ...this.mcp.getAITools() // Include MCP tools
-    }
-  });
-}
-```
-
-See [MCP Client API](https://developers.cloudflare.com/agents/api-reference/mcp-client-api/).
-
-## Use a different AI model provider
-
-The starter uses [Workers AI](https://developers.cloudflare.com/workers-ai/) by default (no API key needed). To use a different provider:
-
-### OpenAI
-
-```bash
-npm install @ai-sdk/openai
-```
-
-```ts
-// In server.ts, replace the model:
-import { openai } from "@ai-sdk/openai";
-
-// Inside onChatMessage:
-const result = streamText({
-  model: openai("gpt-5.2")
-  // ...
-});
-```
-
-Create a `.env` file with your API key:
-
-```
-OPENAI_API_KEY=your-key-here
-```
-
-### Anthropic
-
-```bash
-npm install @ai-sdk/anthropic
-```
-
-```ts
-import { anthropic } from "@ai-sdk/anthropic";
-
-const result = streamText({
-  model: anthropic("claude-sonnet-4-20250514")
-  // ...
-});
-```
-
-Create a `.env` file with your API key:
-
-```
-ANTHROPIC_API_KEY=your-key-here
-```
-
-## Deploy
+## Deploying
 
 ```bash
 npm run deploy
 ```
 
-Your agent is live on Cloudflare's global network. Messages persist in SQLite, streams resume on disconnect, and the agent hibernates when idle.
+## Tests
 
-## Learn more
+```bash
+npm test         # unit tests for the log parser (Node test runner)
+npm run check    # format, lint and type check
+```
 
-- [Agents SDK documentation](https://developers.cloudflare.com/agents/)
-- [Build a chat agent tutorial](https://developers.cloudflare.com/agents/getting-started/build-a-chat-agent/)
-- [Chat agents API reference](https://developers.cloudflare.com/agents/api-reference/chat-agents/)
-- [Workers AI models](https://developers.cloudflare.com/workers-ai/models/)
+## Project structure
 
-## License
+```
+src/
+  server.ts    # ChatAgent: system prompt, tools, SQLite memory
+  triage.ts    # Log parsing: signatures, normalization, compaction, similarity
+  seed.ts      # Sample past incidents so memory is not empty in a demo
+  ai-stream-fix.ts  # Removes duplicated chunks from the Workers AI stream
+  app.tsx      # Chat UI (Kumo components)
+test/
+  triage.test.ts
+  ai-stream-fix.test.ts
+docs/          # Design, decisions, testing, roadmap, rollout
+```
 
-MIT
+## Roadmap
+
+Next up: move the triage steps into a Cloudflare Workflow with a durable approval step, add Vectorize for semantic matching, and deploy. Details in [docs/ROADMAP.md](./docs/ROADMAP.md).
+
+## Credits
+
+Built from the [Cloudflare agents-starter](https://github.com/cloudflare/agents-starter) template (MIT). AI-assisted coding was used; prompts are in [PROMPTS.md](./PROMPTS.md).
