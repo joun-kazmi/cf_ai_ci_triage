@@ -1,25 +1,113 @@
 import { createWorkersAI } from "workers-ai-provider";
-import { callable, routeAgentRequest, type Schedule } from "agents";
-import { getSchedulePrompt, scheduleSchema } from "agents/schedule";
+import { callable, routeAgentRequest } from "agents";
 import { AIChatAgent, type OnChatMessageOptions } from "@cloudflare/ai-chat";
 import {
   convertToModelMessages,
   pruneMessages,
   stepCountIs,
   streamText,
-  tool
+  tool,
+  type UIMessage
 } from "ai";
 import { z } from "zod";
+import {
+  CATEGORIES,
+  compactLog,
+  extractSignature,
+  normalize,
+  similarity
+} from "./triage";
+import { SEED_INCIDENTS } from "./seed";
+
+const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+
+type IncidentRow = {
+  id: number;
+  headline: string;
+  normalized: string;
+  category: string;
+  root_cause: string;
+  fix: string;
+  source: string;
+  created_at: string;
+};
+
+const SYSTEM_PROMPT = `You are CI Triage, an assistant that helps software engineers understand why a CI/CD build failed and what to do next.
+
+When the user pastes a CI log or describes a failure, follow these steps in order:
+1. Call extractFailureSignature to get the key error lines from the latest message.
+2. Call searchPastIncidents with the signature headline to check whether this failure has been seen before.
+3. Give your diagnosis in this format:
+   **Category:** one of ${CATEGORIES.join(", ")}
+   **Confidence:** high, medium or low
+   **Likely root cause:** one or two sentences, based on the log lines, not guesses
+   **Suggested fix:** concrete steps
+   **Seen before:** mention matching past incidents and their fixes, or say this looks new
+4. Ask the user whether the diagnosis is right. When they confirm or correct it, call saveIncident with the final category, root cause and fix. The user must approve the save.
+
+Rules:
+- Quote the exact log lines that support your diagnosis.
+- If the log does not contain enough information, say what is missing (for example the earlier part of the log) instead of guessing.
+- If a past incident matches closely, lead with its fix.
+- Exit code 137 almost always means the process was killed for memory, not a code bug.
+- Keep answers short and practical. Engineers read this while a build is red.`;
+
+/** Text of the most recent user message */
+function latestUserText(messages: UIMessage[]): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.role !== "user") continue;
+    return message.parts
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("\n");
+  }
+  return "";
+}
+
+/** Shrink long pasted logs before they reach the model, keeping the error lines */
+function compactForModel(messages: UIMessage[]): UIMessage[] {
+  return messages.map((message) =>
+    message.role !== "user"
+      ? message
+      : {
+          ...message,
+          parts: message.parts.map((part) =>
+            part.type === "text"
+              ? { ...part, text: compactLog(part.text) }
+              : part
+          )
+        }
+  );
+}
 
 export class ChatAgent extends AIChatAgent<Env> {
   maxPersistedMessages = 100;
   chatRecovery = true;
-  // Wait for MCP connections to be re-established after hibernation before
-  // processing a message, so MCP tools aren't intermittently missing.
   waitForMcpConnections = true;
 
   onStart() {
-    // Configure OAuth popup behavior for MCP servers that require authentication
+    this.sql`CREATE TABLE IF NOT EXISTS incidents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      headline TEXT NOT NULL,
+      normalized TEXT NOT NULL,
+      category TEXT NOT NULL,
+      root_cause TEXT NOT NULL,
+      fix TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'user',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`;
+
+    const [{ count }] = this.sql<{ count: number }>`
+      SELECT COUNT(*) AS count FROM incidents`;
+    if (count === 0) {
+      for (const seed of SEED_INCIDENTS) {
+        this
+          .sql`INSERT INTO incidents (headline, normalized, category, root_cause, fix, source)
+          VALUES (${seed.headline}, ${normalize(seed.headline)}, ${seed.category},
+                  ${seed.rootCause}, ${seed.fix}, 'seed')`;
+      }
+    }
+
     this.mcp.configureOAuthCallback({
       customHandler: (result) => {
         if (result.authSuccess) {
@@ -46,161 +134,114 @@ export class ChatAgent extends AIChatAgent<Env> {
     await this.removeMcpServer(serverId);
   }
 
+  /** Incident memory, newest first. Called from the UI. */
+  @callable()
+  async listIncidents(limit = 20) {
+    return this.sql<IncidentRow>`
+      SELECT * FROM incidents ORDER BY id DESC LIMIT ${limit}`;
+  }
+
+  findSimilar(headline: string, limit = 3) {
+    const target = normalize(headline);
+    const rows = this.sql<IncidentRow>`
+      SELECT * FROM incidents ORDER BY id DESC LIMIT 500`;
+    return rows
+      .map((row) => ({ row, score: similarity(target, row.normalized) }))
+      .filter(({ score }) => score >= 0.2)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit)
+      .map(({ row, score }) => ({
+        id: row.id,
+        similarity: Math.round(score * 100) / 100,
+        headline: row.headline,
+        category: row.category,
+        rootCause: row.root_cause,
+        fix: row.fix,
+        seenAt: row.created_at
+      }));
+  }
+
   async onChatMessage(_onFinish: unknown, options?: OnChatMessageOptions) {
-    const mcpTools = this.mcp.getAITools();
-    const workersai = createWorkersAI({ binding: this.env.AI });
+    const workersai = createWorkersAI({
+      binding: this.env.AI
+    });
 
     const result = streamText({
-      model: workersai("@cf/google/gemma-4-26b-a4b-it", {
-        sessionAffinity: this.sessionAffinity
-      }),
-      system: `You are a helpful assistant that can understand images. You can check the weather, get the user's timezone, run calculations, and schedule tasks. When users share images, describe what you see and answer questions about them.
-
-${getSchedulePrompt({ date: new Date() })}
-
-If the user asks to schedule a task, use the schedule tool to schedule the task.`,
-      // Prune old tool calls and reasoning to save tokens on long conversations
+      model: workersai(MODEL, { sessionAffinity: this.sessionAffinity }),
+      system: SYSTEM_PROMPT,
       messages: pruneMessages({
-        messages: await convertToModelMessages(this.messages),
+        messages: await convertToModelMessages(compactForModel(this.messages)),
         toolCalls: "before-last-2-messages",
         reasoning: "before-last-message"
       }),
       tools: {
-        // MCP tools from connected servers
-        ...mcpTools,
+        ...this.mcp.getAITools(),
 
-        // Server-side tool: runs automatically on the server
-        getWeather: tool({
-          description: "Get the current weather for a city",
-          inputSchema: z.object({
-            city: z.string().describe("City name")
-          }),
-          execute: async ({ city }) => {
-            // Replace with a real weather API in production
-            const conditions = ["sunny", "cloudy", "rainy", "snowy"];
-            const temp = Math.floor(Math.random() * 30) + 5;
-            return {
-              city,
-              temperature: temp,
-              condition:
-                conditions[Math.floor(Math.random() * conditions.length)],
-              unit: "celsius"
-            };
-          }
-        }),
-
-        // Client-side tool: no execute function — the browser handles it
-        getUserTimezone: tool({
+        extractFailureSignature: tool({
           description:
-            "Get the user's timezone from their browser. Use this when you need to know the user's local time.",
-          inputSchema: z.object({})
-        }),
-
-        // Approval tool: requires user confirmation before executing
-        calculate: tool({
-          description:
-            "Perform a math calculation with two numbers. Requires user approval for large numbers.",
-          inputSchema: z.object({
-            a: z.number().describe("First number"),
-            b: z.number().describe("Second number"),
-            operator: z
-              .enum(["+", "-", "*", "/", "%"])
-              .describe("Arithmetic operator")
-          }),
-          needsApproval: async ({ a, b }) =>
-            Math.abs(a) > 1000 || Math.abs(b) > 1000,
-          execute: async ({ a, b, operator }) => {
-            const ops: Record<string, (x: number, y: number) => number> = {
-              "+": (x, y) => x + y,
-              "-": (x, y) => x - y,
-              "*": (x, y) => x * y,
-              "/": (x, y) => x / y,
-              "%": (x, y) => x % y
-            };
-            if (operator === "/" && b === 0) {
-              return { error: "Division by zero" };
-            }
-            return {
-              expression: `${a} ${operator} ${b}`,
-              result: ops[operator](a, b)
-            };
-          }
-        }),
-
-        scheduleTask: tool({
-          description:
-            "Schedule a task to be executed at a later time. Use this when the user asks to be reminded or wants something done later.",
-          inputSchema: scheduleSchema,
-          execute: async ({ when, description }) => {
-            if (when.type === "no-schedule") {
-              return "Not a valid schedule input";
-            }
-            const input =
-              when.type === "scheduled"
-                ? when.date
-                : when.type === "delayed"
-                  ? when.delayInSeconds
-                  : when.type === "cron"
-                    ? when.cron
-                    : null;
-            if (!input) return "Invalid schedule type";
-            try {
-              this.schedule(input, "executeTask", description, {
-                idempotent: true
-              });
-              return `Task scheduled: "${description}" (${when.type}: ${input})`;
-            } catch (error) {
-              return `Error scheduling task: ${error}`;
-            }
-          }
-        }),
-
-        getScheduledTasks: tool({
-          description: "List all tasks that have been scheduled",
+            "Extract the key error lines, failing tests, exit code and category hints from the CI log in the user's latest message. Takes no input.",
           inputSchema: z.object({}),
           execute: async () => {
-            const tasks = this.getSchedules();
-            return tasks.length > 0 ? tasks : "No scheduled tasks found.";
+            const log = latestUserText(this.messages);
+            if (!log.trim()) {
+              return { error: "No log found in the last message" };
+            }
+            const { normalized: _normalized, ...signature } =
+              extractSignature(log);
+            return signature;
           }
         }),
 
-        cancelScheduledTask: tool({
-          description: "Cancel a scheduled task by its ID",
+        searchPastIncidents: tool({
+          description:
+            "Search the team's memory of past CI failures for ones similar to this error line. Returns matches with their confirmed root cause and fix.",
           inputSchema: z.object({
-            taskId: z.string().describe("The ID of the task to cancel")
+            errorLine: z
+              .string()
+              .describe("The main error line, usually the signature headline")
           }),
-          execute: async ({ taskId }) => {
-            try {
-              this.cancelSchedule(taskId);
-              return `Task ${taskId} cancelled.`;
-            } catch (error) {
-              return `Error cancelling task: ${error}`;
-            }
+          execute: async ({ errorLine }) => {
+            const matches = this.findSimilar(errorLine);
+            return matches.length > 0
+              ? { matches }
+              : { matches: [], note: "No similar past incidents found." };
           }
+        }),
+
+        saveIncident: tool({
+          description:
+            "Save a confirmed diagnosis to the team's incident memory so future failures can be matched to it. Only call after the user confirms the diagnosis.",
+          inputSchema: z.object({
+            headline: z.string().describe("The main error line from the log"),
+            category: z.enum(CATEGORIES),
+            rootCause: z.string(),
+            fix: z.string()
+          }),
+          needsApproval: true,
+          execute: async ({ headline, category, rootCause, fix }) => {
+            const [row] = this.sql<{ id: number }>`
+              INSERT INTO incidents (headline, normalized, category, root_cause, fix, source)
+              VALUES (${headline}, ${normalize(headline)}, ${category}, ${rootCause}, ${fix}, 'user')
+              RETURNING id`;
+            return { saved: true, id: row.id };
+          }
+        }),
+
+        getFailureStats: tool({
+          description:
+            "Count past incidents by category, to answer questions like 'what breaks our builds most often?'",
+          inputSchema: z.object({}),
+          execute: async () =>
+            this.sql<{ category: string; count: number }>`
+              SELECT category, COUNT(*) AS count FROM incidents
+              GROUP BY category ORDER BY count DESC`
         })
       },
-      stopWhen: stepCountIs(20),
+      stopWhen: stepCountIs(8),
       abortSignal: options?.abortSignal
     });
 
     return result.toUIMessageStreamResponse();
-  }
-
-  async executeTask(description: string, _task: Schedule<string>) {
-    // Do the actual work here (send email, call API, etc.)
-    console.log(`Executing scheduled task: ${description}`);
-
-    // Notify connected clients via a broadcast event.
-    // We use broadcast() instead of saveMessages() to avoid injecting
-    // into chat history — that would cause the AI to see the notification
-    // as new context and potentially loop.
-    this.broadcast(
-      JSON.stringify({
-        type: "scheduled-task",
-        description,
-        timestamp: new Date().toISOString()
-      })
-    );
   }
 }
 

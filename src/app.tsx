@@ -49,6 +49,20 @@ interface Attachment {
   mediaType: string;
 }
 
+// A realistic GitHub Actions failure for the demo button
+const SAMPLE_LOG = `Why did this build fail?
+
+2026-12-20T10:41:02.1180000Z ##[group]Run npm ci
+2026-12-20T10:41:02.1190000Z npm ci
+2026-12-20T10:41:09.4410000Z npm ERR! code ERESOLVE
+2026-12-20T10:41:09.4420000Z npm ERR! ERESOLVE unable to resolve dependency tree
+2026-12-20T10:41:09.4430000Z npm ERR!
+2026-12-20T10:41:09.4440000Z npm ERR! While resolving: web-app@2.3.0
+2026-12-20T10:41:09.4450000Z npm ERR! Found: react@19.2.0
+2026-12-20T10:41:09.4460000Z npm ERR! Could not resolve dependency:
+2026-12-20T10:41:09.4470000Z npm ERR! peer react@"^18.0.0" from react-beautiful-dnd@13.1.1
+2026-12-20T10:41:09.5120000Z ##[error]Process completed with exit code 1.`;
+
 function createAttachment(file: File): Attachment {
   return {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -360,18 +374,7 @@ function Chat() {
     status
   } = useAgentChat({
     agent,
-    experimental_throttle: 100,
-    onToolCall: async ({ toolCall, addToolOutput }) => {
-      if (toolCall.toolName === "getUserTimezone") {
-        addToolOutput({
-          toolCallId: toolCall.toolCallId,
-          output: {
-            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-            localTime: new Date().toLocaleTimeString()
-          }
-        });
-      }
-    }
+    experimental_throttle: 100
   });
 
   const isStreaming = status === "streaming" || status === "submitted";
@@ -488,7 +491,7 @@ function Chat() {
         <div className="max-w-3xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-3">
             <h1 className="text-lg font-semibold text-kumo-default">
-              <span className="mr-2">⛅</span>Agent Starter
+              <span className="mr-2">🚦</span>CI Triage
             </h1>
             <Badge variant="secondary">
               <ChatCircleDotsIcon size={12} weight="bold" className="mr-1" />
@@ -700,28 +703,29 @@ function Chat() {
           {messages.length === 0 && (
             <Empty
               icon={<ChatCircleDotsIcon size={32} />}
-              title="Start a conversation"
+              title="Paste a failing CI log to start"
               contents={
                 <div className="flex flex-wrap justify-center gap-2">
                   {[
-                    "What's the weather in Paris?",
-                    "What timezone am I in?",
-                    "Calculate 5000 * 3",
-                    "Remind me in 5 minutes to take a break"
-                  ].map((prompt) => (
+                    { label: "Try a sample failing log", text: SAMPLE_LOG },
+                    {
+                      label: "What breaks our builds most often?",
+                      text: "What breaks our builds most often?"
+                    }
+                  ].map(({ label, text }) => (
                     <Button
-                      key={prompt}
+                      key={label}
                       variant="outline"
                       size="sm"
                       disabled={isStreaming}
                       onClick={() => {
                         sendMessage({
                           role: "user",
-                          parts: [{ type: "text", text: prompt }]
+                          parts: [{ type: "text", text }]
                         });
                       }}
                     >
-                      {prompt}
+                      {label}
                     </Button>
                   ))}
                 </div>
@@ -923,7 +927,7 @@ function Chat() {
               placeholder={
                 attachments.length > 0
                   ? "Add a message or send images..."
-                  : "Send a message..."
+                  : "Paste a CI log or ask about a failure..."
               }
               disabled={!connected || isStreaming}
               rows={1}
