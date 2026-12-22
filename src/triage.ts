@@ -165,6 +165,27 @@ export function extractSignature(rawLog: string): FailureSignature {
   };
 }
 
+// Signals that only appear in real logs: a concrete error, a CI error marker
+// or an exit code. Plain words such as "failed" are not enough, because people
+// write "the build failed again" in a question.
+const LOG_SIGNAL =
+  /(^\[ERROR\]|##\[error\]|(?:exit code|exited with code)\s+\d+|^killed$|OOMKilled)/i;
+
+/**
+ * Decide in code whether a chat message is a pasted CI log, so a log always
+ * starts a triage and a question always goes to the chat model. A message is
+ * a log when one of its error lines (questions excluded) is a concrete error
+ * or names an exit code.
+ */
+export function looksLikeLog(text: string): boolean {
+  const { keyLines, exitCode } = extractSignature(text);
+  if (keyLines.length === 0) return false;
+  return (
+    exitCode !== null ||
+    keyLines.some((line) => STRONG_ERROR.test(line) || LOG_SIGNAL.test(line))
+  );
+}
+
 /**
  * Llama 3.3 on Workers AI has a limited context window, and CI logs can be
  * thousands of lines. Keep the head, the error lines with a little context,

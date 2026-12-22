@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   compactLog,
   extractSignature,
+  looksLikeLog,
   normalize,
   similarity
 } from "../src/triage.ts";
@@ -91,4 +92,42 @@ test("extractSignature treats a bare 'Killed' line as an error line", () => {
   );
   assert.ok(sig.keyLines.includes("Killed"));
   assert.equal(sig.headline, "Error: Process completed with exit code 137.");
+});
+
+test("looksLikeLog accepts short logs pasted as one line", () => {
+  // Inputs from live testing that the chat model treated as questions
+  for (const text of [
+    "Error: Cannot find module 'left-pad' required by build.js, exit code 1",
+    "FATAL: test suite timed out after 600s in job integration-tests, exit code 124",
+    "error[E0425]: cannot find value `config` in this scope",
+    "npm ERR! code ERESOLVE",
+    "panic: runtime error: invalid memory address or nil pointer dereference"
+  ]) {
+    assert.equal(looksLikeLog(text), true, text);
+  }
+});
+
+test("looksLikeLog accepts multi-line logs with a CI error marker", () => {
+  assert.equal(
+    looksLikeLog(
+      "Run make build\nKilled\n##[error]Process completed with exit code 137."
+    ),
+    true
+  );
+  assert.equal(
+    looksLikeLog("[INFO] Building app\n[ERROR] Failed to execute goal"),
+    true
+  );
+});
+
+test("looksLikeLog rejects questions and plain sentences", () => {
+  for (const text of [
+    "How sure are you that this is memory and not a code bug?",
+    "Why did this build fail?",
+    "What breaks our builds most often?",
+    "the build failed again this morning",
+    "thanks, that fixed it"
+  ]) {
+    assert.equal(looksLikeLog(text), false, text);
+  }
 });

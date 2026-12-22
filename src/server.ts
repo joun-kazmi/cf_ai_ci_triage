@@ -18,7 +18,13 @@ import {
   type UIMessage
 } from "ai";
 import { z } from "zod";
-import { compactLog, extractSignature, normalize, similarity } from "./triage";
+import {
+  compactLog,
+  extractSignature,
+  looksLikeLog,
+  normalize,
+  similarity
+} from "./triage";
 import { SEED_INCIDENTS } from "./seed";
 import { withToolCallFix } from "./ai-stream-fix";
 import {
@@ -80,7 +86,7 @@ const MAX_RUNS_IN_STATE = 10;
 const SYSTEM_PROMPT = `You are CI Triage, an assistant that helps software engineers understand why a CI/CD build failed and what to do next.
 
 How to respond:
-- When the user pastes a CI log, call triageLog exactly once. Then reply in one or two sentences that triage has started, and that the progress, the diagnosis and the Approve / Reject buttons appear in the triage card. Do not diagnose the log yourself; the triage workflow does that.
+- Pasted CI logs are triaged automatically by a workflow before they reach you; its progress, diagnosis and Approve / Reject buttons appear in the triage card. Do not diagnose logs yourself.
 - When the user asks about the result of a triage (why, how sure, what to do), call getLatestTriage and answer from it. Quote its evidence lines.
 - When the user asks whether a failure has been seen before, call searchPastIncidents.
 - When the user asks what breaks builds most often, call getFailureStats.
@@ -97,13 +103,6 @@ function latestUserText(messages: UIMessage[]): string {
       .join("\n");
   }
   return "";
-}
-
-/** True if the text looks like a CI log and not a question */
-function looksLikeLog(text: string): boolean {
-  return (
-    extractSignature(text).keyLines.length > 0 || text.split("\n").length >= 3
-  );
 }
 
 /** A one-off assistant reply that does not call the model */
@@ -363,11 +362,19 @@ export class ChatAgent extends AIChatAgent<Env, AgentState> {
     if (!(await isAllowed(this.env.CHAT_LIMITER, ip, "chat"))) {
       return plainReply(RATE_LIMIT_MESSAGE);
     }
-    if (
-      looksLikeLog(text) &&
-      !(await isAllowed(this.env.WRITE_LIMITER, ip, "triage"))
-    ) {
-      return plainReply(RATE_LIMIT_MESSAGE);
+
+    // A pasted log always starts a triage, decided in code and not by the
+    // model: in live testing the model sometimes treated a short log as a
+    // question and answered from an older triage (DECISIONS.md, D14)
+    if (looksLikeLog(text)) {
+      if (!(await isAllowed(this.env.WRITE_LIMITER, ip, "triage"))) {
+        return plainReply(RATE_LIMIT_MESSAGE);
+      }
+      await this.startTriage(text);
+      const { headline } = extractSignature(text);
+      return plainReply(
+        `Triage started for "${headline.slice(0, 160)}". Progress, the diagnosis and the Approve / Reject buttons appear in the triage card below.`
+      );
     }
 
     const workersai = createWorkersAI({
@@ -384,28 +391,6 @@ export class ChatAgent extends AIChatAgent<Env, AgentState> {
       }),
       tools: {
         ...this.mcp.getAITools(),
-
-        triageLog: tool({
-          description:
-            "Start the triage workflow for the CI log in the user's latest message. Takes no input. Progress and the diagnosis appear in the triage card in the UI.",
-          inputSchema: z.object({}),
-          execute: async () => {
-            const log = latestUserText(this.messages);
-            if (!looksLikeLog(log)) {
-              return {
-                started: false,
-                reason:
-                  "The last message does not look like a CI log. Ask the user to paste the failing log."
-              };
-            }
-            const triageId = await this.startTriage(log);
-            return {
-              started: true,
-              triageId,
-              headline: extractSignature(log).headline
-            };
-          }
-        }),
 
         getLatestTriage: tool({
           description:
