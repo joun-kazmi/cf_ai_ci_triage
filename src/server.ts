@@ -10,20 +10,48 @@ import {
   type UIMessage
 } from "ai";
 import { z } from "zod";
-import {
-  CATEGORIES,
-  compactLog,
-  extractSignature,
-  normalize,
-  similarity
-} from "./triage";
+import { compactLog, extractSignature, normalize, similarity } from "./triage";
 import { SEED_INCIDENTS } from "./seed";
 import { withToolCallFix } from "./ai-stream-fix";
+import {
+  MODEL,
+  type Diagnosis,
+  type DiagnosisEdits,
+  type MemoryMatch
+} from "./diagnose";
+import { ensureSeeded, searchMemory } from "./memory";
+import type { TriageProgress, TriageResult, TriageStage } from "./workflow";
 
-const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+export { TriageWorkflow } from "./workflow";
+
+export type TriageStatus =
+  | "running"
+  | "awaiting_approval"
+  | "saving"
+  | "saved"
+  | "rejected"
+  | "error";
+
+export type TriageRun = {
+  id: string;
+  status: TriageStatus;
+  startedAt: string;
+  stages: Partial<Record<TriageStage, "running" | "complete">>;
+  headline?: string;
+  exitCode?: number | null;
+  failingTests?: string[];
+  keyLines?: string[];
+  matches?: MemoryMatch[];
+  memorySource?: "vectorize" | "keyword";
+  diagnosis?: Diagnosis;
+  incidentId?: string;
+  error?: string;
+};
+
+export type AgentState = { triages: TriageRun[] };
 
 type IncidentRow = {
-  id: number;
+  id: string;
   headline: string;
   normalized: string;
   category: string;
@@ -33,25 +61,17 @@ type IncidentRow = {
   created_at: string;
 };
 
+const MAX_RUNS_IN_STATE = 10;
+
 const SYSTEM_PROMPT = `You are CI Triage, an assistant that helps software engineers understand why a CI/CD build failed and what to do next.
 
-When the user pastes a CI log or describes a failure, follow these steps in order:
-1. Call extractFailureSignature to get the key error lines from the latest message.
-2. Call searchPastIncidents with the signature headline to check whether this failure has been seen before.
-3. Give your diagnosis in this format:
-   **Category:** one of ${CATEGORIES.join(", ")}
-   **Confidence:** high, medium or low
-   **Likely root cause:** one or two sentences, based on the log lines, not guesses
-   **Suggested fix:** concrete steps
-   **Seen before:** mention matching past incidents and their fixes, or say this looks new
-4. Ask the user whether the diagnosis is right. When they confirm or correct it, call saveIncident with the final category, root cause and fix. The user must approve the save.
+How to respond:
+- When the user pastes a CI log, call triageLog exactly once. Then reply in one or two sentences that triage has started, and that the progress, the diagnosis and the Approve / Reject buttons appear in the triage card. Do not diagnose the log yourself; the triage workflow does that.
+- When the user asks about the result of a triage (why, how sure, what to do), call getLatestTriage and answer from it. Quote its evidence lines.
+- When the user asks whether a failure has been seen before, call searchPastIncidents.
+- When the user asks what breaks builds most often, call getFailureStats.
 
-Rules:
-- Quote the exact log lines that support your diagnosis.
-- If the log does not contain enough information, say what is missing (for example the earlier part of the log) instead of guessing.
-- If a past incident matches closely, lead with its fix.
-- Exit code 137 almost always means the process was killed for memory, not a code bug.
-- Keep answers short and practical. Engineers read this while a build is red.`;
+Keep answers short and practical. Engineers read this while a build is red.`;
 
 /** Text of the most recent user message */
 function latestUserText(messages: UIMessage[]): string {
@@ -81,14 +101,17 @@ function compactForModel(messages: UIMessage[]): UIMessage[] {
   );
 }
 
-export class ChatAgent extends AIChatAgent<Env> {
+export class ChatAgent extends AIChatAgent<Env, AgentState> {
   maxPersistedMessages = 100;
   chatRecovery = true;
   waitForMcpConnections = true;
+  initialState: AgentState = { triages: [] };
 
   onStart() {
-    this.sql`CREATE TABLE IF NOT EXISTS incidents (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+    // This session's history of confirmed incidents. Used for stats and as
+    // a fallback search when Vectorize is unavailable.
+    this.sql`CREATE TABLE IF NOT EXISTS incident_history (
+      id TEXT PRIMARY KEY,
       headline TEXT NOT NULL,
       normalized TEXT NOT NULL,
       category TEXT NOT NULL,
@@ -99,15 +122,21 @@ export class ChatAgent extends AIChatAgent<Env> {
     )`;
 
     const [{ count }] = this.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM incidents`;
+      SELECT COUNT(*) AS count FROM incident_history`;
     if (count === 0) {
-      for (const seed of SEED_INCIDENTS) {
-        this
-          .sql`INSERT INTO incidents (headline, normalized, category, root_cause, fix, source)
-          VALUES (${seed.headline}, ${normalize(seed.headline)}, ${seed.category},
-                  ${seed.rootCause}, ${seed.fix}, 'seed')`;
-      }
+      SEED_INCIDENTS.forEach((seed, i) => {
+        this.sql`INSERT INTO incident_history
+            (id, headline, normalized, category, root_cause, fix, source)
+          VALUES (${`seed-${i + 1}`}, ${seed.headline}, ${normalize(seed.headline)},
+                  ${seed.category}, ${seed.rootCause}, ${seed.fix}, 'seed')`;
+      });
     }
+
+    // Load the sample incidents into shared memory the first time any
+    // session starts. Idempotent, and cheap once done.
+    ensureSeeded(this.env).catch((error) =>
+      console.error("Seeding Vectorize failed", error)
+    );
 
     this.mcp.configureOAuthCallback({
       customHandler: (result) => {
@@ -135,17 +164,102 @@ export class ChatAgent extends AIChatAgent<Env> {
     await this.removeMcpServer(serverId);
   }
 
-  /** Incident memory, newest first. Called from the UI. */
-  @callable()
-  async listIncidents(limit = 20) {
-    return this.sql<IncidentRow>`
-      SELECT * FROM incidents ORDER BY id DESC LIMIT ${limit}`;
+  // ---- Triage runs -------------------------------------------------------
+
+  private updateRun(id: string, change: (run: TriageRun) => TriageRun) {
+    const runs = this.state.triages;
+    const existing = runs.find((r) => r.id === id) ?? {
+      id,
+      status: "running" as const,
+      startedAt: new Date().toISOString(),
+      stages: {}
+    };
+    const updated = change(existing);
+    this.setState({
+      ...this.state,
+      triages: [updated, ...runs.filter((r) => r.id !== id)].slice(
+        0,
+        MAX_RUNS_IN_STATE
+      )
+    });
   }
 
-  findSimilar(headline: string, limit = 3) {
+  async startTriage(log: string): Promise<string> {
+    const id = await this.runWorkflow(
+      "TRIAGE_WORKFLOW",
+      { log },
+      { agentBinding: "ChatAgent" }
+    );
+    this.updateRun(id, (run) => run);
+    return id;
+  }
+
+  /** Approve a diagnosis, optionally with corrections. Called from the UI. */
+  @callable()
+  async approveTriage(id: string, edits?: DiagnosisEdits) {
+    this.updateRun(id, (run) => ({ ...run, status: "saving" }));
+    await this.approveWorkflow(id, {
+      reason: "Approved in chat",
+      metadata: edits ?? {}
+    });
+  }
+
+  /** Reject a diagnosis; nothing is saved. Called from the UI. */
+  @callable()
+  async rejectTriage(id: string, reason?: string) {
+    this.updateRun(id, (run) => ({ ...run, status: "rejected" }));
+    await this.rejectWorkflow(id, { reason: reason ?? "Rejected in chat" });
+  }
+
+  async onWorkflowProgress(_name: string, id: string, progress: unknown) {
+    const p = progress as TriageProgress;
+    this.updateRun(id, (run) => {
+      const next: TriageRun = {
+        ...run,
+        stages: { ...run.stages, [p.stage]: p.status }
+      };
+      if (p.signature) {
+        next.headline = p.signature.headline;
+        next.exitCode = p.signature.exitCode;
+        next.failingTests = p.signature.failingTests;
+        next.keyLines = p.signature.keyLines;
+      }
+      if (p.matches) next.matches = p.matches;
+      if (p.memorySource) next.memorySource = p.memorySource;
+      if (p.diagnosis) next.diagnosis = p.diagnosis;
+      if (p.stage === "approval" && p.status === "running") {
+        next.status = "awaiting_approval";
+      }
+      if (p.stage === "save" && p.status === "running") next.status = "saving";
+      return next;
+    });
+  }
+
+  async onWorkflowComplete(_name: string, id: string, result?: unknown) {
+    const r = result as TriageResult | undefined;
+    this.updateRun(id, (run) => ({
+      ...run,
+      status: "saved",
+      incidentId: r?.incidentId,
+      diagnosis: r?.diagnosis ?? run.diagnosis
+    }));
+  }
+
+  async onWorkflowError(_name: string, id: string, error: string) {
+    this.updateRun(id, (run) =>
+      run.status === "rejected"
+        ? run
+        : { ...run, status: "error", error: error.slice(0, 300) }
+    );
+  }
+
+  // ---- Memory, called by the workflow over RPC ----------------------------
+
+  /** Word-overlap search over this session's history (fallback for Vectorize) */
+  keywordSearch(headline: string, limit = 3): MemoryMatch[] {
     const target = normalize(headline);
     const rows = this.sql<IncidentRow>`
-      SELECT * FROM incidents ORDER BY id DESC LIMIT 500`;
+      SELECT * FROM incident_history ORDER BY created_at DESC LIMIT 500`;
     return rows
       .map((row) => ({ row, score: similarity(target, row.normalized) }))
       .filter(({ score }) => score >= 0.2)
@@ -153,14 +267,30 @@ export class ChatAgent extends AIChatAgent<Env> {
       .slice(0, limit)
       .map(({ row, score }) => ({
         id: row.id,
-        similarity: Math.round(score * 100) / 100,
+        score: Math.round(score * 100) / 100,
         headline: row.headline,
         category: row.category,
         rootCause: row.root_cause,
         fix: row.fix,
-        seenAt: row.created_at
+        source: row.source,
+        createdAt: row.created_at
       }));
   }
+
+  recordIncident(incident: {
+    id: string;
+    headline: string;
+    category: string;
+    rootCause: string;
+    fix: string;
+  }) {
+    this.sql`INSERT OR REPLACE INTO incident_history
+        (id, headline, normalized, category, root_cause, fix, source)
+      VALUES (${incident.id}, ${incident.headline}, ${normalize(incident.headline)},
+              ${incident.category}, ${incident.rootCause}, ${incident.fix}, 'user')`;
+  }
+
+  // ---- Chat --------------------------------------------------------------
 
   async onChatMessage(_onFinish: unknown, options?: OnChatMessageOptions) {
     const workersai = createWorkersAI({
@@ -178,67 +308,69 @@ export class ChatAgent extends AIChatAgent<Env> {
       tools: {
         ...this.mcp.getAITools(),
 
-        extractFailureSignature: tool({
+        triageLog: tool({
           description:
-            "Extract the key error lines, failing tests, exit code and category hints from the CI log in the user's latest message. Takes no input.",
+            "Start the triage workflow for the CI log in the user's latest message. Takes no input. Progress and the diagnosis appear in the triage card in the UI.",
           inputSchema: z.object({}),
           execute: async () => {
             const log = latestUserText(this.messages);
-            if (!log.trim()) {
-              return { error: "No log found in the last message" };
+            const signature = extractSignature(log);
+            if (signature.keyLines.length === 0 && log.split("\n").length < 3) {
+              return {
+                started: false,
+                reason:
+                  "The last message does not look like a CI log. Ask the user to paste the failing log."
+              };
             }
-            const { normalized: _normalized, ...signature } =
-              extractSignature(log);
-            return signature;
+            const triageId = await this.startTriage(log);
+            return { started: true, triageId, headline: signature.headline };
+          }
+        }),
+
+        getLatestTriage: tool({
+          description:
+            "Get the most recent triage run: its status, the error found, memory matches and the diagnosis with evidence.",
+          inputSchema: z.object({}),
+          execute: async () => {
+            const run = this.state.triages[0];
+            if (!run)
+              return { error: "No triage has been run in this chat yet." };
+            const { stages: _stages, ...rest } = run;
+            return rest;
           }
         }),
 
         searchPastIncidents: tool({
           description:
-            "Search the team's memory of past CI failures for ones similar to this error line. Returns matches with their confirmed root cause and fix.",
+            "Search the team's shared memory of confirmed CI failures for ones similar to this error. Returns matches with their root cause and fix.",
           inputSchema: z.object({
-            errorLine: z
-              .string()
-              .describe("The main error line, usually the signature headline")
+            errorLine: z.string().describe("The error message to look up")
           }),
           execute: async ({ errorLine }) => {
-            const matches = this.findSimilar(errorLine);
+            try {
+              const matches = await searchMemory(this.env, errorLine);
+              if (matches.length > 0) return { source: "vectorize", matches };
+            } catch (error) {
+              console.error("Vectorize search failed", error);
+            }
+            const matches = this.keywordSearch(errorLine);
             return matches.length > 0
-              ? { matches }
+              ? { source: "keyword", matches }
               : { matches: [], note: "No similar past incidents found." };
-          }
-        }),
-
-        saveIncident: tool({
-          description:
-            "Save a confirmed diagnosis to the team's incident memory so future failures can be matched to it. Only call after the user confirms the diagnosis.",
-          inputSchema: z.object({
-            headline: z.string().describe("The main error line from the log"),
-            category: z.enum(CATEGORIES),
-            rootCause: z.string(),
-            fix: z.string()
-          }),
-          needsApproval: true,
-          execute: async ({ headline, category, rootCause, fix }) => {
-            const [row] = this.sql<{ id: number }>`
-              INSERT INTO incidents (headline, normalized, category, root_cause, fix, source)
-              VALUES (${headline}, ${normalize(headline)}, ${category}, ${rootCause}, ${fix}, 'user')
-              RETURNING id`;
-            return { saved: true, id: row.id };
           }
         }),
 
         getFailureStats: tool({
           description:
-            "Count past incidents by category, to answer questions like 'what breaks our builds most often?'",
+            "Count this session's known incidents by category, to answer questions like 'what breaks our builds most often?'",
           inputSchema: z.object({}),
           execute: async () =>
             this.sql<{ category: string; count: number }>`
-              SELECT category, COUNT(*) AS count FROM incidents
+              SELECT category, COUNT(*) AS count FROM incident_history
               GROUP BY category ORDER BY count DESC`
         })
       },
-      stopWhen: stepCountIs(8),
+      stopWhen: stepCountIs(6),
       abortSignal: options?.abortSignal
     });
 

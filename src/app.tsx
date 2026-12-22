@@ -3,7 +3,8 @@ import { useAgent } from "agents/react";
 import { useAgentChat } from "@cloudflare/ai-chat/react";
 import { getToolName, isToolUIPart, type UIMessage } from "ai";
 import type { MCPServersState } from "agents";
-import type { ChatAgent } from "./server";
+import type { AgentState, ChatAgent, TriageRun } from "./server";
+import { TriageCard } from "./TriageCard";
 import {
   Badge,
   Button,
@@ -47,6 +48,18 @@ interface Attachment {
   file: File;
   preview: string;
   mediaType: string;
+}
+
+// Each browser gets its own agent instance (its own chat), while incident
+// memory in Vectorize is shared by everyone.
+function getSessionId(): string {
+  const key = "ci-triage-session";
+  let id = localStorage.getItem(key);
+  if (!id) {
+    id = crypto.randomUUID();
+    localStorage.setItem(key, id);
+  }
+  return id;
 }
 
 // A realistic GitHub Actions failure for the demo button
@@ -295,8 +308,15 @@ function Chat() {
   const [isAddingServer, setIsAddingServer] = useState(false);
   const mcpPanelRef = useRef<HTMLDivElement>(null);
 
-  const agent = useAgent<ChatAgent>({
+  const [sessionId] = useState(getSessionId);
+  const [triages, setTriages] = useState<TriageRun[]>([]);
+
+  const agent = useAgent<ChatAgent, AgentState>({
     agent: "ChatAgent",
+    name: sessionId,
+    onStateUpdate: useCallback((state: AgentState) => {
+      setTriages(state?.triages ?? []);
+    }, []),
     onOpen: useCallback(() => setConnected(true), []),
     onClose: useCallback(() => setConnected(false), []),
     onError: useCallback(
@@ -381,7 +401,7 @@ function Chat() {
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+  }, [messages, triages]);
 
   // Re-focus the input after streaming ends
   useEffect(() => {
@@ -845,6 +865,23 @@ function Chat() {
               </div>
             );
           })}
+
+          {triages[0] && (
+            <TriageCard
+              key={triages[0].id}
+              run={triages[0]}
+              onApprove={(edits) => {
+                agent.stub
+                  .approveTriage(triages[0].id, edits)
+                  .catch((e: unknown) => console.error("Approve failed", e));
+              }}
+              onReject={() => {
+                agent.stub
+                  .rejectTriage(triages[0].id)
+                  .catch((e: unknown) => console.error("Reject failed", e));
+              }}
+            />
+          )}
 
           <div ref={messagesEndRef} />
         </div>

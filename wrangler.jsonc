@@ -5,6 +5,19 @@
   "compatibility_date": "2026-06-11",
   "compatibility_flags": ["nodejs_compat"],
   "ai": { "binding": "AI", "remote": true },
+  // Shared incident memory. Created with:
+  //   npx wrangler vectorize create ci-incidents --dimensions=768 --metric=cosine
+  // Vectorize has no local simulator, so dev uses the real index.
+  "vectorize": [
+    { "binding": "VECTORIZE", "index_name": "ci-incidents", "remote": true }
+  ],
+  "workflows": [
+    {
+      "name": "ci-triage-workflow",
+      "binding": "TRIAGE_WORKFLOW",
+      "class_name": "TriageWorkflow"
+    }
+  ],
   "assets": {
     "directory": "./public",
     "not_found_handling": "single-page-application",
