@@ -146,7 +146,7 @@ Used by the SQLite fallback search. Two runs of the same failure rarely produce 
 | a UUID                                     | `<id>`                                   |
 | a long hex hash                            | `<hash>`                                 |
 
-`similarity` is the Jaccard index of the words of two normalized lines. A score of at least 0.2 counts as a match.
+`similarity` is the Jaccard index of the words of two normalized lines. A score of at least 0.35 (`KEYWORD_MIN_SCORE`) counts as a match. On the sample incidents, real matches scored 0.5 and above and unrelated pairs up to 0.23; the cutoff was 0.2 until an unrelated out-of-memory incident showed up for a missing-module log.
 
 ## Log compaction
 

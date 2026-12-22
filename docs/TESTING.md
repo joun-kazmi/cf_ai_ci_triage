@@ -10,12 +10,12 @@ npm test
 
 The tests use the Node test runner (`node --test`) with `tsx` to load TypeScript. They cover the pure modules:
 
-| File                         | What it checks                                                                                                                                                                                                                                                                                                                                                                   |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `test/triage.test.ts`        | Headline choice (real error over the generic exit line, user questions skipped), `0 failed` summary lines ignored, a bare `Killed` line detected, exit code 137 hinted as infrastructure, logs told apart from questions (one-line logs from live testing accepted; questions and plain sentences rejected), normalization of IPs and paths, similarity ranking, log compaction  |
-| `test/ai-stream-fix.test.ts` | Duplicate `tool_calls` and `response` fields removed when an OpenAI-style delta is present, legacy-only chunks and `[DONE]` left alone, SSE lines split across network chunks handled                                                                                                                                                                                            |
-| `test/limits.test.ts`        | Limit keys per visitor and action, a visitor blocked after the limit while other actions and visitors are not, failing open when the limiter is missing or errors                                                                                                                                                                                                                |
-| `test/diagnose.test.ts`      | Diagnosis parsing from an object, from text and from a code fence; categories returned as a list or in other words (`["dependency"]`, "Dependency conflict"); fallback to the log's category hint; answers with no cause or fix rejected; a person's edits applied, blank or invalid edits ignored; embedding text built without duplicates; vectors without a diagnosis skipped |
+| File                         | What it checks                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `test/triage.test.ts`        | Headline choice (real error over the generic exit line, user questions skipped), `0 failed` summary lines ignored, a bare `Killed` line detected, exit code 137 hinted as infrastructure, logs told apart from questions (one-line logs from live testing accepted; questions and plain sentences rejected), normalization of IPs and paths, similarity ranking, the keyword cutoff (a real match kept, the unrelated 0.23 pair from live testing dropped), log compaction |
+| `test/ai-stream-fix.test.ts` | Duplicate `tool_calls` and `response` fields removed when an OpenAI-style delta is present, legacy-only chunks and `[DONE]` left alone, SSE lines split across network chunks handled                                                                                                                                                                                                                                                                                      |
+| `test/limits.test.ts`        | Limit keys per visitor and action, a visitor blocked after the limit while other actions and visitors are not, failing open when the limiter is missing or errors                                                                                                                                                                                                                                                                                                          |
+| `test/diagnose.test.ts`      | Diagnosis parsing from an object, from text and from a code fence; categories returned as a list or in other words (`["dependency"]`, "Dependency conflict"); fallback to the log's category hint; answers with no cause or fix rejected; a person's edits applied, blank or invalid edits ignored; embedding text built without duplicates; vectors without a diagnosis skipped                                                                                           |
 
 The stream-fix and category tests use the shapes copied from real Workers AI responses, so they catch a regression if the code stops matching real model output.
 
@@ -77,17 +77,19 @@ Problems 2 and 3 were traced by calling the Workers AI REST API directly and rea
 
 Tests 7 to 9 have not been run live yet.
 
-## Live run 4: short logs (2026-12-22)
-
-**Problem found during live run 3.** One-line logs such as `FATAL: test suite timed out after 600s in job integration-tests, exit code 124` did not start a triage. The model treated them as questions, called `getLatestTriage`, and described the previous npm failure as the cause. Fixed by detecting logs in code (DECISIONS.md, D14).
-
-**Result after the fix (local):** in a new session, the sample log started a triage; the one-line timeout log started its own triage with the fixed reply; "How sure are you about this one?" was answered from the timeout triage (`flaky_test`, medium confidence), not the npm one.
-
 ## Live run 3: rate limits (2026-12-22)
 
 1. **Locally**, the binding refused a second call in the same minute, but agent requests 15 to 20 seconds apart were all allowed. The local simulator keeps counts in a Durable Object that is shut down after about 10 idle seconds, which resets them (DECISIONS.md, D13).
 2. **The first version told the model about the limit** through the `triageLog` result. The model then called other tools and never told the user why nothing started. The check was moved before the model runs, with a fixed reply.
 3. **On the deployed site** with the triage limit set to 1: the first two triages started and the third got the fixed reply with no model call. Two got through because the counting is approximate. The limit was then set back to 5 and redeployed.
+
+## Live run 4: short logs (2026-12-22)
+
+**Problem found during live run 3.** One-line logs such as `FATAL: test suite timed out after 600s in job integration-tests, exit code 124` did not start a triage. The model treated them as questions, called `getLatestTriage`, and described the previous npm failure as the cause. Fixed by detecting logs in code (DECISIONS.md, D14).
+
+**Also found:** when Vectorize had no match, the keyword fallback listed an unrelated out-of-memory incident at 0.23 for a missing-module log, because both lines contain "exit code". Scoring the sample headlines against the seed incidents showed real matches at 0.5 and above and unrelated pairs at 0.23 or below, so the keyword cutoff went from 0.2 to 0.35, with a unit test for both pairs.
+
+**Result after the fix (local):** in a new session, the sample log started a triage; the one-line timeout log started its own triage with the fixed reply; "How sure are you about this one?" was answered from the timeout triage (`flaky_test`, medium confidence), not the npm one.
 
 ## Not covered yet
 

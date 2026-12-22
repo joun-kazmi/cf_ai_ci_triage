@@ -21,6 +21,7 @@ import { z } from "zod";
 import {
   compactLog,
   extractSignature,
+  KEYWORD_MIN_SCORE,
   looksLikeLog,
   normalize,
   similarity
@@ -321,7 +322,7 @@ export class ChatAgent extends AIChatAgent<Env, AgentState> {
       SELECT * FROM incident_history ORDER BY created_at DESC LIMIT 500`;
     return rows
       .map((row) => ({ row, score: similarity(target, row.normalized) }))
-      .filter(({ score }) => score >= 0.2)
+      .filter(({ score }) => score >= KEYWORD_MIN_SCORE)
       .sort((a, b) => b.score - a.score)
       .slice(0, limit)
       .map(({ row, score }) => ({

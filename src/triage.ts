@@ -223,6 +223,13 @@ export function compactLog(text: string, maxChars = 12_000): string {
     : result;
 }
 
+/**
+ * Lowest word-overlap score that counts as a match in the keyword fallback.
+ * Measured on the sample incidents: real matches scored 0.5 and above, and
+ * unrelated pairs up to 0.23 (two logs that both end in "exit code N").
+ */
+export const KEYWORD_MIN_SCORE = 0.35;
+
 /** Word overlap between two normalized signatures, from 0 to 1 */
 export function similarity(a: string, b: string): number {
   const words = (s: string) =>

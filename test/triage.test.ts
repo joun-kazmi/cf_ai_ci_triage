@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   compactLog,
   extractSignature,
+  KEYWORD_MIN_SCORE,
   looksLikeLog,
   normalize,
   similarity
@@ -130,4 +131,23 @@ test("looksLikeLog rejects questions and plain sentences", () => {
   ]) {
     assert.equal(looksLikeLog(text), false, text);
   }
+});
+
+test("keyword cutoff keeps real matches and drops unrelated ones", () => {
+  const score = (a: string, b: string) =>
+    similarity(normalize(a), normalize(b));
+  // Same failure, different wording or run
+  assert.ok(
+    score(
+      "npm ERR! code ERESOLVE",
+      "npm ERR! code ERESOLVE npm ERR! ERESOLVE unable to resolve dependency tree"
+    ) >= KEYWORD_MIN_SCORE
+  );
+  // Unrelated failures that share only "Error:" and "exit code" (live test, scored 0.23)
+  assert.ok(
+    score(
+      "Error: Cannot find module 'left-pad' required by build.js, exit code 1",
+      "Error: Process completed with exit code 137."
+    ) < KEYWORD_MIN_SCORE
+  );
 });
