@@ -71,3 +71,20 @@ Live results after the fixes: the sample log matched the stored ERESOLVE inciden
 - Found that every browser shared one agent instance; each browser now gets its own session, with memory shared through Vectorize.
 - Live testing found three more problems, all fixed: seeding missed on the very first start, the model returning the category as a list, and a similarity threshold that let an unrelated match through.
 - Unit tests grew to 23. Documentation updated to match. Committed and pushed on my go-ahead.
+
+## Phase 5: Deployment and hardening
+
+### 7. Deploy
+
+> Where will this be deployed? Rename the workers.dev subdomain in the Cloudflare dashboard first, then deploy.
+
+**Outcome:** the subdomain was renamed so the public URL does not contain an email name, and the app was deployed to Cloudflare Workers. Checked the sample triage, Vectorize recall and reject on the live URL.
+
+### 8. Abuse protection
+
+> Should the public demo have a login? What is the minimum if it needs one? Then give me a plan and an effort estimate for rate limits instead.
+
+**Outcome:** compared a login (Cloudflare Access) with per-visitor rate limits. I chose rate limits so reviewers can try the demo without signing in (DECISIONS.md, D13).
+
+- Added `src/limits.ts` and two Rate Limiting bindings: 20 chat messages, 5 triages and 5 approvals per visitor per minute, plus a cap on log size. Unit tests grew to 26.
+- Live testing found that telling the model about the limit did not reach the user, so the check moved before the model runs. It also showed that the local simulator resets its counts after about 10 idle seconds, so the limit was verified on the deployed site instead.

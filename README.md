@@ -4,7 +4,7 @@ An AI agent that triages failing CI/CD builds, running entirely on Cloudflare.
 
 Paste a failing CI log (GitHub Actions, Jenkins, GitLab, or plain test output) into the chat. A durable **Cloudflare Workflow** extracts the real error, searches the team's shared memory in **Vectorize** for failures that were already solved, and asks **Llama 3.3** for a diagnosis with evidence from the log. You review it, correct it if needed, and approve. Only then is it saved, so the next engineer who hits the same failure gets the confirmed fix right away.
 
-**Live demo:** _coming soon (deploy link)_
+**Live demo:** https://cf-ai-ci-triage.joun-kazmi.workers.dev
 
 ## Why this problem
 
@@ -60,6 +60,7 @@ Full reasoning in [docs/DECISIONS.md](./docs/DECISIONS.md).
 - **The triage is a Workflow, not a prompt.** The order of steps is guaranteed by code, each step is retried on its own, and the run survives restarts while it waits for a person.
 - **A person approves every write to memory,** and can correct the category, root cause and fix first. A wrong answer saved as "confirmed" would mislead everyone after.
 - **Shared memory in Vectorize metadata.** Each incident's diagnosis is stored with its vector, so every session can read every incident while each browser keeps its own private chat.
+- **Rate limits instead of a login** for the public demo: per visitor, 20 chat messages, 5 triages and 5 approvals per minute, checked before the model runs (`src/limits.ts`).
 - **Fixes for real model behaviour found in live testing:** doubled streaming output from Workers AI (`src/ai-stream-fix.ts`) and categories returned as a list (`normalizeCategory` in `src/diagnose.ts`).
 
 ## Running it locally
@@ -105,6 +106,7 @@ src/
   memory.ts         # Vectorize: embeddings, search, save, seeding
   triage.ts         # Log parsing: signatures, normalization, compaction, similarity
   ai-stream-fix.ts  # Removes duplicated chunks from the Workers AI stream
+  limits.ts         # Per-visitor rate limits and the log size cap
   seed.ts           # Sample incidents so memory is not empty in a demo
   app.tsx           # Chat UI (Kumo components)
   TriageCard.tsx    # Live triage progress, editable diagnosis, Approve / Reject

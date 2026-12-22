@@ -166,11 +166,13 @@ A pasted message is compacted when it has more than 150 lines or 12,000 characte
 - **Shared memory holds only confirmed summaries.** Vectorize stores the headline and the approved category, root cause and fix, not the full log.
 - **Human approval for writes.** Nothing reaches shared memory without a person clicking Approve on the exact values.
 - **Logs can contain secrets.** The full pasted log is kept in that session's chat history and passed to the workflow. Redacting secret patterns before storage is on the roadmap.
+- **Abuse limits.** Per visitor IP: 20 chat messages, 5 triage starts and 5 approvals per minute (Cloudflare Rate Limiting binding), and logs over 500,000 characters are refused. Checked before the model runs, with a fixed reply (`src/limits.ts`, DECISIONS.md D13).
 - **Network.** The agent makes no outbound HTTP calls of its own. The only outside calls are to MCP servers a user adds in the UI (a feature kept from the starter template).
 
 ## Limits today
 
-- **Anyone can write to shared memory.** There is no sign-in, so any visitor can approve an incident into the shared index. Fine for a demo; a real rollout needs authentication and per-team indexes.
+- **Anyone can write to shared memory.** There is no sign-in, so any visitor can approve an incident into the shared index, within the rate limits. Fine for a demo; a real rollout needs authentication and per-team indexes.
+- **Rate limits are approximate and per IP.** A burst can get a few extra requests through, and people behind one network share a limit. There is no daily total across all visitors (D13).
 - **Stats and the keyword fallback are per session.** `getFailureStats` counts only this session's history plus the samples. Team-wide stats need a shared store such as D1.
 - **New memory is not instant.** Vectorize takes a minute or two to make a new incident searchable.
 - **Logs must be pasted.** Fetching from a CI run URL is not built yet.

@@ -7,16 +7,14 @@ Ordered by value for the effort. Each item says what done looks like.
 - **Triage as a Cloudflare Workflow** with five durable steps and a human approval step that accepts corrections (DECISIONS.md, D8).
 - **Vectorize memory** shared across sessions, with seeding and a keyword fallback (D9, D10).
 - **Private chat per browser** instead of one shared agent instance (D10).
+- **Rate limits per visitor** for the public demo (D13).
+- **Deployed** to https://cf-ai-ci-triage.joun-kazmi.workers.dev. The sample log, Vectorize recall and reject were checked on the live URL.
 
 ## Now: finish the assignment
 
-### 1. Deploy and record a demo
+### 1. Record a demo
 
-- `npm run deploy`, add the live URL to the README.
-- Load the page once after deploying so the sample incidents are seeded, and wait a few minutes.
-- Record a 2-minute demo: sample log, edit and approve, a similar log in a new window matched from memory.
-
-**Done when** a reviewer can open the URL and complete the README's "Things to try" without setup.
+Record a 2-minute demo on the live URL: sample log, edit and approve, a similar log in a new window matched from memory.
 
 ### 2. Run the remaining live tests
 
@@ -26,7 +24,7 @@ Tests 7 to 9 in TESTING.md: stats, a 2,000-line log, and a restart while a run w
 
 ### 3. Sign-in and per-team memory
 
-Today any visitor can write to shared memory. Add sign-in (for example Cloudflare Access), store a team id, and use a Vectorize namespace or index per team.
+Today any visitor can write to shared memory, within the rate limits. Add sign-in (for example Cloudflare Access), store a team id, and use a Vectorize namespace or index per team.
 
 ### 4. Team-wide stats
 

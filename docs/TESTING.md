@@ -14,6 +14,7 @@ The tests use the Node test runner (`node --test`) with `tsx` to load TypeScript
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `test/triage.test.ts`        | Headline choice (real error over the generic exit line, user questions skipped), `0 failed` summary lines ignored, a bare `Killed` line detected, exit code 137 hinted as infrastructure, normalization of IPs and paths, similarity ranking, log compaction                                                                                                                     |
 | `test/ai-stream-fix.test.ts` | Duplicate `tool_calls` and `response` fields removed when an OpenAI-style delta is present, legacy-only chunks and `[DONE]` left alone, SSE lines split across network chunks handled                                                                                                                                                                                            |
+| `test/limits.test.ts`        | Limit keys per visitor and action, a visitor blocked after the limit while other actions and visitors are not, failing open when the limiter is missing or errors                                                                                                                                                                                                                |
 | `test/diagnose.test.ts`      | Diagnosis parsing from an object, from text and from a code fence; categories returned as a list or in other words (`["dependency"]`, "Dependency conflict"); fallback to the log's category hint; answers with no cause or fix rejected; a person's edits applied, blank or invalid edits ignored; embedding text built without duplicates; vectors without a diagnosis skipped |
 
 The stream-fix and category tests use the shapes copied from real Workers AI responses, so they catch a regression if the code stops matching real model output.
@@ -41,6 +42,7 @@ Run against `npm run dev` (needs `npx wrangler login` and the Vectorize index) o
 | 7   | Ask "What breaks our builds most often?"                                                                                                  | Calls `getFailureStats` and summarises counts by category.                                                                                                                                             |
 | 8   | Paste a log of 2,000+ lines with one error in the middle                                                                                  | The error is still found.                                                                                                                                                                              |
 | 9   | Restart the dev server while a run waits for approval, then approve                                                                       | The run continues and saves.                                                                                                                                                                           |
+| 10  | With the triage limit set to 1, paste several short logs within one minute                                                                | After the first one or two, the chat replies "Too many requests from your network. Please wait a minute and try again." and no workflow starts.                                                        |
 
 ## Live run 1: chat-only version (2026-12-22)
 
@@ -74,6 +76,12 @@ Problems 2 and 3 were traced by calling the Workers AI REST API directly and rea
 | 6   | Pass. Answered from `getLatestTriage`, quoting the evidence lines.                                                                                                |
 
 Tests 7 to 9 have not been run live yet.
+
+## Live run 3: rate limits (2026-12-22)
+
+1. **Locally**, the binding refused a second call in the same minute, but agent requests 15 to 20 seconds apart were all allowed. The local simulator keeps counts in a Durable Object that is shut down after about 10 idle seconds, which resets them (DECISIONS.md, D13).
+2. **The first version told the model about the limit** through the `triageLog` result. The model then called other tools and never told the user why nothing started. The check was moved before the model runs, with a fixed reply.
+3. **On the deployed site** with the triage limit set to 1: the first two triages started and the third got the fixed reply with no model call. Two got through because the counting is approximate. The limit was then set back to 5 and redeployed.
 
 ## Not covered yet
 

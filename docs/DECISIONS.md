@@ -188,3 +188,30 @@ Status values: **Accepted** (in the code today), **Planned** (agreed, not built 
 **Why.** Small format slips should not lose an otherwise good diagnosis, but a diagnosis with no cause or fix is not worth showing.
 
 **Cost.** The mapping can be wrong for an unusual phrasing. The person reviewing can correct the category before approving (D5).
+
+---
+
+## D13. Rate limits instead of a login for the public demo
+
+**Status:** Accepted
+
+**Context.** The demo is public so reviewers can try it without setup. Every chat message and triage calls Workers AI on one account, and approvals write to shared memory. Without any limit, one script could use up the daily AI allowance or fill memory with junk.
+
+**Options considered.**
+
+1. **A login (Cloudflare Access).** No login code is needed in the app, and approvals could record who approved them. But every reviewer would have to enter an email and a one-time code before seeing anything.
+2. **Rate limits per visitor**, with Cloudflare's Rate Limiting binding.
+3. **Nothing**, relying on the approval step alone.
+
+**Decision.** Option 2. Each visitor, identified by IP address, gets 20 chat messages, 5 triage starts and 5 approvals per minute, and logs over 500,000 characters are refused. The limits are checked in `onChatMessage` before the model runs, and the agent replies with a fixed message, so a refused request costs nothing and the user always sees why. The checks live in `src/limits.ts`. They fail open: if the limiter itself errors, the request is allowed, so a limiter problem cannot break the app.
+
+**Why.** A person triaging by hand never gets near these limits, but a script does. Reviewers can still open the URL and start immediately.
+
+**Cost.**
+
+- **Approximate counting.** Cloudflare counts per location and syncs in the background, so a burst can get a few extra requests through. In the live test with the limit at 1, two triages started and the third was refused.
+- **Shared IPs share a limit.** People behind one office network share it.
+- **No daily total.** Many visitors from different IPs can still use up the daily AI allowance. A global daily cap would need a counter in a Durable Object.
+- **Not identity.** Limits do not say who approved an incident. For a real team, Cloudflare Access plus per-team memory is the next step (ROADMAP.md, item 3).
+
+**Testing note.** The local simulator keeps counts in a small Durable Object that is shut down after about 10 idle seconds, which resets them. So a local test only shows the limit when the requests are a few seconds apart. The production check above is the reliable one.
