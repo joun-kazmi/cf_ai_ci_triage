@@ -15,7 +15,7 @@ How this tool would go from a demo to something an engineering organisation reli
 
 ### Phase 0: one pilot team (2 to 4 weeks)
 
-- Deploy with team-wide memory (ROADMAP item 4) for one team that has frequent CI failures.
+- Deploy with sign-in and a memory of its own (ROADMAP item 3) for one team that has frequent CI failures.
 - Seed memory from that team's last month of fixed failures, taken from chat threads and tickets.
 - Engineers paste logs by choice. No process change is required.
 - A weekly 15-minute review with the team: which answers were wrong, and why.
@@ -24,7 +24,7 @@ How this tool would go from a demo to something an engineering organisation reli
 
 ### Phase 1: automatic triage on that team's pipelines
 
-- Add the GitHub App (ROADMAP "Later") so every failed run on the main branch is triaged automatically and the result is posted on the pull request.
+- Add the GitHub App (ROADMAP "Later") so every failed run on the main branch starts the same triage workflow automatically and the result is posted on the pull request.
 - Keep the human approval step for saving to memory.
 
 **Exit criteria:** time from a red build to a first useful comment drops clearly, and the team does not ask to turn it off.

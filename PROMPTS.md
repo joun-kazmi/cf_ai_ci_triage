@@ -41,3 +41,33 @@ The prompts below are condensed and edited for clarity, with their meaning uncha
 - The model's reply text was doubled for the same reason. The same fix covers it.
 
 Live results after the fixes: the sample log matched the stored ERESOLVE incident; a confirmed diagnosis was saved after approval and was the top match for a similar log from another run; an exit code 137 log was diagnosed as out of memory.
+
+## Phase 3: Documentation and repository
+
+### 4. Documentation
+
+> Add documentation beyond the README, such as a design document.
+
+**Outcome:** added `docs/DESIGN.md`, `docs/DECISIONS.md`, `docs/TESTING.md`, `docs/ROADMAP.md` and `docs/ROLLOUT.md`, linked from the README.
+
+### 5. Repository
+
+> Create a public GitHub repository and commit the work so far in a logical order. Before building further, confirm that no commit or file carries AI tool attribution.
+
+**Outcome:** created the public repository with five commits in the order the work was done, each passing checks and tests. While building the history, found that one unit test (skipping the user's question) had never been saved, and added it. Checked the files, history and repository metadata for tool attribution.
+
+## Phase 4: Workflow and Vectorize memory
+
+### 6. Durable workflow and shared memory
+
+> Build the Workflow and Vectorize parts of the plan. Keep working, and do not commit until I ask.
+
+**Outcome:**
+
+- Created the `ci-incidents` Vectorize index and added Vectorize and Workflow bindings.
+- Added `TriageWorkflow` (`src/workflow.ts`): extract, search memory, diagnose, wait for approval, save, as durable steps with progress reported to the agent.
+- Added `src/memory.ts` (embeddings, search, save, idempotent seeding) and `src/diagnose.ts` (JSON-mode diagnosis, tolerant parsing, edits).
+- The chat agent now starts workflows, keeps live triage state, and offers approve and reject. The UI gained a triage card with an editable diagnosis.
+- Found that every browser shared one agent instance; each browser now gets its own session, with memory shared through Vectorize.
+- Live testing found three more problems, all fixed: seeding missed on the very first start, the model returning the category as a list, and a similarity threshold that let an unrelated match through.
+- Unit tests grew to 23. Documentation updated to match. Committed and pushed on my go-ahead.

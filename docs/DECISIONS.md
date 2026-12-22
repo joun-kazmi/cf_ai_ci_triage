@@ -36,7 +36,7 @@ Status values: **Accepted** (in the code today), **Planned** (agreed, not built 
 - It runs on Cloudflare's network with no API key to manage.
 - The `fp8-fast` variant keeps response times reasonable for a chat UI.
 
-**Cost.** It is less reliable at multi-step tool use than the largest hosted models, which is one reason the log parsing is done in code (D3) and the triage steps will move to a Workflow (D8). Workers AI has no local simulator, so local development needs a Cloudflare login.
+**Cost.** It is less reliable at multi-step tool use than the largest hosted models, which is one reason the log parsing is done in code (D3) and the triage steps run in a Workflow (D8) rather than relying on the model to call tools in order. Workers AI has no local simulator, so local development needs a Cloudflare login.
 
 ---
 
@@ -68,19 +68,19 @@ Status values: **Accepted** (in the code today), **Planned** (agreed, not built 
 - Reads and writes are local to the object and strongly consistent.
 - Plain SQL makes stats such as "failures by category" a single query.
 
-**Cost.** One Durable Object per session means memory is per session. A team needs shared memory, which means one shared object per team or a move to D1 (see ROADMAP.md). Similarity search scans rows in code, which is fine for hundreds of incidents but not for hundreds of thousands (D9).
+**Cost.** One Durable Object per session means this store is per session. Shared memory moved to Vectorize (D9, D10). SQLite now keeps the session's incident history, used for stats and as the fallback search when Vectorize is unavailable.
 
 ---
 
-## D5. A person approves every write to memory
+## D5. A person approves every write to memory, and can correct it first
 
 **Status:** Accepted
 
-**Decision.** `saveIncident` uses `needsApproval: true`. The UI shows the exact values with Approve and Reject buttons.
+**Decision.** The workflow pauses at `waitForApproval` after the diagnosis. The triage card shows the category, root cause and fix as an editable form with **Approve and save** and **Reject**. Edits are sent as approval metadata and applied before saving. (The first version used the chat tool's `needsApproval` flag; the workflow replaced it.)
 
-**Why.** Memory is only useful if it is trusted. One wrong diagnosis saved as "confirmed" would be returned as a known fix for every similar failure afterwards. A one-click review is cheap compared with that.
+**Why.** Memory is only useful if it is trusted. One wrong diagnosis saved as "confirmed" would be returned as a known fix for every similar failure afterwards. Letting the person correct the fix, not just accept or reject it, means the saved answer is the one that actually worked.
 
-**Cost.** One extra click per incident. Engineers who do not click do not add to memory, so memory grows more slowly.
+**Cost.** One extra click per incident. Engineers who do not click do not add to memory, so memory grows more slowly. Waiting runs stay open for up to 7 days.
 
 ---
 
@@ -114,29 +114,77 @@ Status values: **Accepted** (in the code today), **Planned** (agreed, not built 
 
 ---
 
-## D8. Move the triage steps into a Cloudflare Workflow
+## D8. Run the triage as a Cloudflare Workflow
 
-**Status:** Planned
+**Status:** Accepted
 
-**Decision.** Run the triage as a `TriageWorkflow` (Agents SDK `AgentWorkflow`) with one durable step each for: extract signature, search memory, diagnose, wait for approval (`waitForApproval`), save.
+**Context.** In the first version, the chat model ran the steps itself by calling tools in the order the prompt asked. Nothing enforced that order, a failed step meant a failed chat turn, and the approval lived inside one chat turn.
+
+**Decision.** `TriageWorkflow` (Agents SDK `AgentWorkflow`) runs five steps: extract signature, search memory, diagnose, wait for approval, save. The chat agent starts it with `runWorkflow`, receives progress through `onWorkflowProgress`, and keeps it in agent state, which the SDK syncs to the UI. The chat model's only job for a new log is to call `triageLog`.
 
 **Why.**
 
-- Today the order of steps depends on the model following the prompt. A Workflow makes the order explicit and guaranteed.
-- Each step is retried on its own if it fails, and the run survives restarts.
-- Waiting for approval can last hours or days without holding a connection open.
-- Progress can be streamed to the chat with `reportProgress`.
+- The order of steps is guaranteed by code, not by the model following a prompt.
+- Each step is retried on its own (search 3 times, diagnose 2 times with a 2-minute timeout) without repeating finished steps.
+- The wait for a person can last days and survives restarts, without holding a connection open.
+- Progress per step gives the engineer something to watch instead of a spinner.
 
-**Cost.** More moving parts and a second binding to configure. The chat agent becomes a coordinator that starts the Workflow and relays its progress.
+**Cost.** More moving parts: a second binding, callbacks between workflow and agent, and state to keep in step. Workflow callbacks are routed by class name, so the bundle must keep class names (checked: the production build does, and `agentBinding` is also set explicitly).
 
 ---
 
 ## D9. Vectorize for semantic matching
 
-**Status:** Planned
+**Status:** Accepted
 
-**Decision.** Embed each incident headline with `@cf/baai/bge-base-en-v1.5` and store it in a Vectorize index. Search by vector similarity, and keep SQLite as the source of truth for the incident details.
+**Decision.** Embed each incident's headline plus key lines with `@cf/baai/bge-base-en-v1.5` (768 dimensions) and store it in the `ci-incidents` Vectorize index (cosine). Search returns the top 3 with a score of at least 0.8. Word-overlap search over SQLite stays as a fallback.
 
-**Why.** Word overlap misses the same failure described with different words, for example `Cannot find module 'x'` versus `ModuleNotFoundError: No module named 'x'`. Embeddings match on meaning and scale to large histories.
+**Why.** Word overlap misses the same failure described with different words. Embeddings match on meaning and scale to large histories without scanning rows.
 
-**Cost.** An extra binding and an index to create, an embedding call on every save and search, and two stores that must be kept in step.
+**How the threshold was chosen.** In live testing, the same `ERESOLVE` failure from two projects scored 0.87 to 0.96, the same out-of-memory failure scored 0.98, and an unrelated out-of-memory incident scored 0.72 against a dependency failure. 0.7 let that unrelated match through; 0.8 separates them. This should be re-checked against a larger evaluation set.
+
+**Cost.** An embedding call on every search and save, an index to create once, and eventual consistency: new vectors took about two to three minutes to become searchable.
+
+---
+
+## D10. Private chat per browser, shared memory in vector metadata
+
+**Status:** Accepted
+
+**Context.** The starter template connects every browser to the same agent instance ("default"), so every visitor to a public demo would share one chat. Giving each browser its own instance fixes that, but then each instance's SQLite memory would be private too.
+
+**Decision.** Each browser keeps a random session id in `localStorage` and connects to its own `ChatAgent`. Shared memory lives in Vectorize, with the confirmed diagnosis stored in each vector's metadata, so every session can read every incident without a shared database.
+
+**Why.** Private chats, team-wide memory, and no extra service. Metadata is small (a few hundred bytes per incident).
+
+**Cost.** With no sign-in, any visitor can write to shared memory, and stats (`getFailureStats`) only see the session's own history. A real rollout needs authentication, per-team indexes or namespaces, and a shared store such as D1 for stats.
+
+---
+
+## D11. The chat model coordinates; the diagnosis is one JSON-mode call
+
+**Status:** Accepted
+
+**Decision.** The chat model does not diagnose logs. It starts the workflow and answers follow-up questions from the workflow's result (`getLatestTriage`). The diagnosis itself is a single non-streaming Llama 3.3 call with `response_format: { type: "json_object" }`, temperature 0.2.
+
+**Why.**
+
+- A structured result can be shown as a form, edited, validated and saved. Free text cannot.
+- A non-streaming call avoids the streaming tool-call problems found in D6, and a failed or unparseable answer simply fails the step so Workflows retries it.
+- The chat stays short and conversational instead of repeating a long diagnosis.
+
+**Cost.** The diagnosis appears all at once when the step finishes rather than streaming in, so the engineer watches step progress instead.
+
+---
+
+## D12. Parse the model's answer tolerantly
+
+**Status:** Accepted
+
+**Context.** In live testing, Llama 3.3 in JSON mode returned `"category": ["dependency"]`, a list instead of a string. The strict schema turned this into `unknown`.
+
+**Decision.** `normalizeCategory` accepts a list, any capitalisation, and near-misses such as "Dependency conflict", and maps them to a known category. Confidence gets the same treatment. If the category is still unknown, the category suggested by the log patterns is used. A missing root cause or fix is still an error, so the step is retried.
+
+**Why.** Small format slips should not lose an otherwise good diagnosis, but a diagnosis with no cause or fix is not worth showing.
+
+**Cost.** The mapping can be wrong for an unusual phrasing. The person reviewing can correct the category before approving (D5).

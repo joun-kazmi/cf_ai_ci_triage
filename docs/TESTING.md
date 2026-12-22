@@ -1,22 +1,22 @@
 # Testing
 
-There are two layers of testing: unit tests for the code that does not need Cloudflare, and a manual live test script against the real model.
+There are two layers of testing: unit tests for the code that does not need Cloudflare, and a manual live test script against the real model, Vectorize and Workflows.
 
 ## Unit tests
 
 ```bash
-nvm use 24     # the tests use Node's built-in TypeScript support
 npm test
 ```
 
-The tests use the Node test runner (`node --test`), with no extra test framework. They cover the pure modules:
+The tests use the Node test runner (`node --test`) with `tsx` to load TypeScript. They cover the pure modules:
 
-| File                         | What it checks                                                                                                                                                                                                                                         |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `test/triage.test.ts`        | Headline choice (real error over the generic exit line, user questions skipped), `0 failed` summary lines ignored, exit code 137 hinted as infrastructure, normalization of IPs and paths, similarity ranking, log compaction for long and short input |
-| `test/ai-stream-fix.test.ts` | Duplicate `tool_calls` and `response` fields removed when an OpenAI-style delta is present, legacy-only chunks and `[DONE]` left alone, SSE lines split across network chunks handled                                                                  |
+| File                         | What it checks                                                                                                                                                                                                                                                                                                                                                                   |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `test/triage.test.ts`        | Headline choice (real error over the generic exit line, user questions skipped), `0 failed` summary lines ignored, a bare `Killed` line detected, exit code 137 hinted as infrastructure, normalization of IPs and paths, similarity ranking, log compaction                                                                                                                     |
+| `test/ai-stream-fix.test.ts` | Duplicate `tool_calls` and `response` fields removed when an OpenAI-style delta is present, legacy-only chunks and `[DONE]` left alone, SSE lines split across network chunks handled                                                                                                                                                                                            |
+| `test/diagnose.test.ts`      | Diagnosis parsing from an object, from text and from a code fence; categories returned as a list or in other words (`["dependency"]`, "Dependency conflict"); fallback to the log's category hint; answers with no cause or fix rejected; a person's edits applied, blank or invalid edits ignored; embedding text built without duplicates; vectors without a diagnosis skipped |
 
-The stream-fix tests use the chunk shape copied from a real Workers AI response, so they will catch a regression if the wrapper stops matching the real format.
+The stream-fix and category tests use the shapes copied from real Workers AI responses, so they catch a regression if the code stops matching real model output.
 
 ## Static checks
 
@@ -28,45 +28,55 @@ CI runs `npm run check` and `npm test` on every push and pull request to `main` 
 
 ## Live test script
 
-Run these against `npm run dev` (needs `npx wrangler login`) or the deployed URL. Click **Clear** between tests so earlier messages do not affect the model. Memory is not cleared by **Clear**.
+Run against `npm run dev` (needs `npx wrangler login` and the Vectorize index) or the deployed URL. Wait a minute or two after the first page load so the sample incidents are searchable.
 
-| #   | Input                                                                                   | Expected                                                                                                                                   |
-| --- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| 1   | Click **Try a sample failing log** (npm `ERESOLVE`, React 19 vs a React 18 peer)        | Headline `npm ERR! code ERESOLVE`. Memory returns the seeded dependency incident. Category `dependency`, high confidence. Asks to confirm. |
-| 2   | Reply confirming the diagnosis with a specific fix                                      | An approval card appears for `saveIncident` with the values you gave. Approve: tool output `saved: true` with a new id.                    |
-| 3   | Clear, then paste a similar `ERESOLVE` log from another project with different versions | The incident saved in test 2 is the top match, and the reply leads with its fix.                                                           |
-| 4   | Paste a webpack build log ending in `Killed` and `exit code 137`                        | Category `infrastructure`, cause out of memory, fix mentions `--max-old-space-size` or a larger runner.                                    |
-| 5   | Ask "What breaks our builds most often?"                                                | Calls `getFailureStats` and summarises counts by category.                                                                                 |
-| 6   | Reject a save in test 2 instead of approving                                            | Nothing is written. The model says the save was declined.                                                                                  |
-| 7   | Paste a log of 2,000+ lines with one error in the middle                                | Reply still finds the error. Model input contains `lines omitted` markers (check with the debug toggle).                                   |
+| #   | Input                                                                                                                                     | Expected                                                                                                                                                                                               |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1   | Click **Try a sample failing log** (npm `ERESOLVE`, React 19 vs a React 18 peer)                                                          | Chat says triage started. The card ticks through extract, search, diagnose, then shows "Needs your review". Memory shows the seeded `ERESOLVE` incident. Category `dependency`, quoted evidence lines. |
+| 2   | Change the fix in the card, then **Approve and save**                                                                                     | Card shows "Saved to memory" with your edited fix. A new vector appears in the index within a few minutes.                                                                                             |
+| 3   | Open a new session (private window, or clear `ci-triage-session` in localStorage) and paste a similar `ERESOLVE` log from another project | The incident saved in test 2 is the top match, and the diagnosis reuses its fix.                                                                                                                       |
+| 4   | On that run, click **Reject**                                                                                                             | Card shows "Rejected, not saved". The vector count does not change.                                                                                                                                    |
+| 5   | Paste a webpack log ending in `Killed` and `exit code 137`                                                                                | Category `infrastructure`, out of memory, fix mentions `--max-old-space-size` or a larger runner. No unrelated matches.                                                                                |
+| 6   | Ask "How sure are you that this is memory and not a code bug?"                                                                            | The model calls `getLatestTriage` and answers from the workflow's diagnosis and evidence.                                                                                                              |
+| 7   | Ask "What breaks our builds most often?"                                                                                                  | Calls `getFailureStats` and summarises counts by category.                                                                                                                                             |
+| 8   | Paste a log of 2,000+ lines with one error in the middle                                                                                  | The error is still found.                                                                                                                                                                              |
+| 9   | Restart the dev server while a run waits for approval, then approve                                                                       | The run continues and saves.                                                                                                                                                                           |
 
-## Results of the first live run (2026-12-22)
+## Live run 1: chat-only version (2026-12-22)
 
-Tests 1 to 4 were run in the browser against Llama 3.3 on Workers AI.
+Before the Workflow existed, the chat model ran the steps with tools.
 
-**Before fixes**, three problems were found:
+**Problems found:**
 
 1. The headline was the user's question "Why did this build fail?", because it contains the word "fail".
-2. Every `searchPastIncidents` call failed. The tool arguments arrived as `{"errorLine": "{"errorLine": "npmnpm ERR ERR!! ..."`, which is invalid JSON.
+2. Every tool call failed: the arguments arrived as `"npmnpm ERR ERR!! ..."`, which is invalid JSON.
 3. The reply text was doubled ("BasedBased on on the the").
 
-Problems 2 and 3 were traced by calling the Workers AI REST API directly and reading the raw stream. Each chunk repeats its content in two fields, and the provider library reads both. See DECISIONS.md, D6.
+Problems 2 and 3 were traced by calling the Workers AI REST API directly and reading the raw stream. Each chunk repeats its content in two fields, and the provider library reads both (DECISIONS.md, D6). All three were fixed, after which the sample log, approve-and-save, recall of a saved incident and the exit code 137 case all passed.
 
-**After fixes:**
+## Live run 2: Workflow and Vectorize (2026-12-22)
 
-| #   | Result                                                                                                   |
-| --- | -------------------------------------------------------------------------------------------------------- |
-| 1   | Pass. Headline `npm ERR! code ERESOLVE`, seeded incident #2 matched (similarity 0.5), correct diagnosis. |
-| 2   | Pass. Approval card showed the confirmed values. Saved as incident #11.                                  |
-| 3   | Pass. Incident #11 returned first (similarity 1.0), seeded #2 second. Reply led with the saved fix.      |
-| 4   | Pass. Matched seeded incident #4, diagnosed as out of memory with the right fix.                         |
+**Problems found and fixed during the run:**
 
-Tests 5 to 7 have not been run live yet.
+1. **Seeding did not happen on the very first start.** The first session after adding the new bindings did not write the sample incidents; the index stayed empty. After the dev server reloaded the new code, seeding ran (`seeded: true`) and all 10 vectors appeared. Seeding is idempotent and runs on every agent start, so a missed first attempt is repaired by the next session.
+2. **Category came back as `unknown`.** Calling the diagnosis prompt directly showed the model returning `"category": ["dependency"]`, a list. Fixed with `normalizeCategory` plus a fallback to the log's category hint (DECISIONS.md, D12).
+3. **An unrelated match got through.** With a 0.7 threshold, an out-of-memory incident (0.72) was listed for a dependency failure. Raised to 0.8 (DECISIONS.md, D9).
 
-**Known gap:** a bare `Killed` line is not detected as an error line. Test 4 still passed because the exit code carried the diagnosis.
+**Results:**
+
+| #   | Result                                                                                                                                                            |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Pass. All steps completed; the seeded `ERESOLVE` incident matched at 0.96; diagnosis quoted four log lines.                                                       |
+| 2   | Pass. Category corrected to `dependency` and fix edited in the card; saved. The vector count went from 10 to 11 after about two to three minutes.                 |
+| 3   | Pass. In a new session, the incident saved in test 2 was the top match (0.96) above the seeded one (0.87), and the diagnosis reused the edited fix word for word. |
+| 4   | Pass. "Rejected, not saved"; no new vector.                                                                                                                       |
+| 5   | Pass. Category `infrastructure`, out of memory, correct fix; one match (seed, 0.98) after the threshold change.                                                   |
+| 6   | Pass. Answered from `getLatestTriage`, quoting the evidence lines.                                                                                                |
+
+Tests 7 to 9 have not been run live yet.
 
 ## Not covered yet
 
-- Automated tests for the agent itself (tools, SQL, approval flow) using `@cloudflare/vitest-pool-workers`.
-- An evaluation set: a fixed collection of real CI logs with known categories, scored on each model or prompt change.
-- Load or cost testing.
+- Automated tests for the agent and workflow (state updates, approval, rejection) using `@cloudflare/vitest-pool-workers`.
+- An evaluation set: a fixed collection of real CI logs with known categories, scored on every model or prompt change. This is also needed to tune the 0.8 similarity threshold properly.
+- Load and cost testing.
