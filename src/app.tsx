@@ -870,10 +870,17 @@ function Chat() {
             <TriageCard
               key={triages[0].id}
               run={triages[0]}
-              onApprove={(edits) => {
-                agent.stub
-                  .approveTriage(triages[0].id, edits)
-                  .catch((e: unknown) => console.error("Approve failed", e));
+              onApprove={async (edits) => {
+                try {
+                  const result = await agent.stub.approveTriage(
+                    triages[0].id,
+                    edits
+                  );
+                  return result.ok ? undefined : result.message;
+                } catch (e) {
+                  console.error("Approve failed", e);
+                  return "Saving failed. Please try again.";
+                }
               }}
               onReject={() => {
                 agent.stub

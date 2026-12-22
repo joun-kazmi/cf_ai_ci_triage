@@ -49,7 +49,8 @@ export function TriageCard({
   onReject
 }: {
   run: TriageRun;
-  onApprove: (edits: DiagnosisEdits) => void;
+  /** Resolves to a message to show when the approval was refused */
+  onApprove: (edits: DiagnosisEdits) => Promise<string | undefined>;
   onReject: () => void;
 }) {
   const d = run.diagnosis;
@@ -57,6 +58,7 @@ export function TriageCard({
   const [rootCause, setRootCause] = useState(d?.rootCause ?? "");
   const [fix, setFix] = useState(d?.fix ?? "");
   const [filled, setFilled] = useState(Boolean(d));
+  const [notice, setNotice] = useState<string | undefined>();
 
   // Fill the form once, when the diagnosis first arrives, so later state
   // updates do not overwrite what the person is typing
@@ -217,7 +219,10 @@ export function TriageCard({
             variant="primary"
             size="sm"
             icon={<CheckCircleIcon size={14} />}
-            onClick={() => onApprove({ category, rootCause, fix })}
+            onClick={async () => {
+              setNotice(undefined);
+              setNotice(await onApprove({ category, rootCause, fix }));
+            }}
           >
             Approve and save
           </Button>
@@ -230,6 +235,12 @@ export function TriageCard({
             Reject
           </Button>
         </div>
+      )}
+
+      {editable && notice && (
+        <Text size="xs" variant="secondary">
+          {notice}
+        </Text>
       )}
 
       {run.status === "error" && run.error && (

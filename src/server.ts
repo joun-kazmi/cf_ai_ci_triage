@@ -1,8 +1,16 @@
 import { createWorkersAI } from "workers-ai-provider";
-import { callable, routeAgentRequest } from "agents";
+import {
+  callable,
+  getCurrentAgent,
+  routeAgentRequest,
+  type Connection,
+  type ConnectionContext
+} from "agents";
 import { AIChatAgent, type OnChatMessageOptions } from "@cloudflare/ai-chat";
 import {
   convertToModelMessages,
+  createUIMessageStream,
+  createUIMessageStreamResponse,
   pruneMessages,
   stepCountIs,
   streamText,
@@ -21,6 +29,12 @@ import {
 } from "./diagnose";
 import { ensureSeeded, searchMemory } from "./memory";
 import type { TriageProgress, TriageResult, TriageStage } from "./workflow";
+import {
+  LOG_TOO_LARGE_MESSAGE,
+  MAX_LOG_CHARS,
+  RATE_LIMIT_MESSAGE,
+  isAllowed
+} from "./limits";
 
 export { TriageWorkflow } from "./workflow";
 
@@ -83,6 +97,36 @@ function latestUserText(messages: UIMessage[]): string {
       .join("\n");
   }
   return "";
+}
+
+/** True if the text looks like a CI log and not a question */
+function looksLikeLog(text: string): boolean {
+  return (
+    extractSignature(text).keyLines.length > 0 || text.split("\n").length >= 3
+  );
+}
+
+/** A one-off assistant reply that does not call the model */
+function plainReply(text: string): Response {
+  return createUIMessageStreamResponse({
+    stream: createUIMessageStream({
+      execute: ({ writer }) => {
+        const id = crypto.randomUUID();
+        writer.write({ type: "text-start", id });
+        writer.write({ type: "text-delta", id, delta: text });
+        writer.write({ type: "text-end", id });
+      }
+    })
+  });
+}
+
+/** Per-connection state: the visitor's IP, used as the rate limit key */
+type ConnectionInfo = { ip?: string };
+
+/** IP of the visitor behind the current message or RPC call */
+function currentIp(): string | undefined {
+  const { connection } = getCurrentAgent();
+  return (connection?.state as ConnectionInfo | null | undefined)?.ip;
 }
 
 /** Shrink long pasted logs before they reach the model, keeping the error lines */
@@ -154,6 +198,12 @@ export class ChatAgent extends AIChatAgent<Env, AgentState> {
     });
   }
 
+  /** Remember the visitor's IP for rate limiting (see src/limits.ts) */
+  onConnect(connection: Connection, ctx: ConnectionContext) {
+    const ip = ctx.request.headers.get("cf-connecting-ip") ?? undefined;
+    connection.setState({ ip } satisfies ConnectionInfo);
+  }
+
   @callable()
   async addServer(name: string, url: string) {
     return await this.addMcpServer(name, url);
@@ -194,14 +244,24 @@ export class ChatAgent extends AIChatAgent<Env, AgentState> {
     return id;
   }
 
-  /** Approve a diagnosis, optionally with corrections. Called from the UI. */
+  /**
+   * Approve a diagnosis, optionally with corrections. Called from the UI.
+   * Returns a message for the card when the approval is refused.
+   */
   @callable()
-  async approveTriage(id: string, edits?: DiagnosisEdits) {
+  async approveTriage(
+    id: string,
+    edits?: DiagnosisEdits
+  ): Promise<{ ok: true } | { ok: false; message: string }> {
+    if (!(await isAllowed(this.env.WRITE_LIMITER, currentIp(), "approve"))) {
+      return { ok: false, message: RATE_LIMIT_MESSAGE };
+    }
     this.updateRun(id, (run) => ({ ...run, status: "saving" }));
     await this.approveWorkflow(id, {
       reason: "Approved in chat",
       metadata: edits ?? {}
     });
+    return { ok: true };
   }
 
   /** Reject a diagnosis; nothing is saved. Called from the UI. */
@@ -293,6 +353,23 @@ export class ChatAgent extends AIChatAgent<Env, AgentState> {
   // ---- Chat --------------------------------------------------------------
 
   async onChatMessage(_onFinish: unknown, options?: OnChatMessageOptions) {
+    // Limits are checked here, before the model runs, so a refused request
+    // costs nothing and the user always sees why (src/limits.ts, D13)
+    const ip = currentIp();
+    const text = latestUserText(this.messages);
+    if (text.length > MAX_LOG_CHARS) {
+      return plainReply(LOG_TOO_LARGE_MESSAGE);
+    }
+    if (!(await isAllowed(this.env.CHAT_LIMITER, ip, "chat"))) {
+      return plainReply(RATE_LIMIT_MESSAGE);
+    }
+    if (
+      looksLikeLog(text) &&
+      !(await isAllowed(this.env.WRITE_LIMITER, ip, "triage"))
+    ) {
+      return plainReply(RATE_LIMIT_MESSAGE);
+    }
+
     const workersai = createWorkersAI({
       binding: withToolCallFix(this.env.AI)
     });
@@ -314,8 +391,7 @@ export class ChatAgent extends AIChatAgent<Env, AgentState> {
           inputSchema: z.object({}),
           execute: async () => {
             const log = latestUserText(this.messages);
-            const signature = extractSignature(log);
-            if (signature.keyLines.length === 0 && log.split("\n").length < 3) {
+            if (!looksLikeLog(log)) {
               return {
                 started: false,
                 reason:
@@ -323,7 +399,11 @@ export class ChatAgent extends AIChatAgent<Env, AgentState> {
               };
             }
             const triageId = await this.startTriage(log);
-            return { started: true, triageId, headline: signature.headline };
+            return {
+              started: true,
+              triageId,
+              headline: extractSignature(log).headline
+            };
           }
         }),
 
