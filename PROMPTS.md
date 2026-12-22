@@ -94,3 +94,9 @@ Live results after the fixes: the sample log matched the stored ERESOLVE inciden
 > Fix the issue found during live testing: short logs are not triaged, and the answer then describes an older run.
 
 **Outcome:** log detection moved from the model to code (`looksLikeLog`, DECISIONS.md D14), the `triageLog` tool was removed, and three unit tests were added with the inputs that failed in live testing. Unit tests grew to 29.
+
+### 10. Weak memory matches
+
+> Fix the weak keyword matches shown for new failures.
+
+**Outcome:** scored the sample headlines against the seed incidents (real matches 0.5 and above, unrelated pairs 0.23 or below) and raised the keyword fallback cutoff from 0.2 to 0.35, with a unit test for both cases. Unit tests grew to 30.
