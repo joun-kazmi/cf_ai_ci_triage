@@ -26,7 +26,8 @@ Success looks like:
                    │ one Durable Object per browser session
 ┌──────────────────▼─────────────────────────────────────────┐
 │ ChatAgent (AIChatAgent on a Durable Object)                 │
-│  chat:   Llama 3.3 + tools (triageLog, getLatestTriage,     │
+│  logs:   detected in code → startTriage (no model call)     │
+│  chat:   Llama 3.3 + tools (getLatestTriage,                │
 │          searchPastIncidents, getFailureStats)              │
 │  state:  { triages: TriageRun[] }  → synced to the UI       │
 │  SQLite: chat messages, incident_history                    │
@@ -68,7 +69,7 @@ This gives team-wide memory without a shared database, while visitors of a publi
 
 ## Request flow
 
-**1. The engineer pastes a log.** The chat model calls `triageLog` (no input). The tool reads the full text of the latest user message, checks that it looks like a log, and calls `startTriage`, which starts a `TriageWorkflow` with `runWorkflow("TRIAGE_WORKFLOW", { log })`. The model replies in one sentence that triage has started.
+**1. The engineer pastes a log.** `onChatMessage` checks the message with `looksLikeLog` (`src/triage.ts`): it is a log when one of its error lines, questions excluded, is a concrete error (`Error:`, `npm ERR!`, `FAILED`, `panic:`, `[ERROR]`, `##[error]`) or names an exit code. If so, it calls `startTriage`, which starts a `TriageWorkflow` with `runWorkflow("TRIAGE_WORKFLOW", { log })`, and replies with a fixed sentence that names the error. The model is not called. Anything else, such as a question, goes to the chat model (DECISIONS.md, D14).
 
 **2. The workflow runs.** Each step reports progress back to the agent (`reportProgress` → `onWorkflowProgress`). The agent merges it into its state with `setState`, and the Agents SDK pushes the new state to the browser, so the triage card updates live.
 
@@ -153,7 +154,7 @@ A pasted message is compacted when it has more than 150 lines or 12,000 characte
 
 ## Prompts
 
-**Chat (`src/server.ts`).** The chat model is a coordinator. It starts triage with `triageLog` and does not diagnose logs itself, answers follow-ups from `getLatestTriage`, looks up past failures with `searchPastIncidents`, and answers "what breaks most" with `getFailureStats`.
+**Chat (`src/server.ts`).** The chat model never sees a new log: logs start a triage in code (D14). It answers follow-ups from `getLatestTriage`, looks up past failures with `searchPastIncidents`, and answers "what breaks most" with `getFailureStats`.
 
 **Diagnosis (`src/diagnose.ts`).** A system prompt asks for one JSON object with `category`, `confidence`, `rootCause`, `fix`, `evidence` (exact log lines), `matchedIncidentId` and `missingInformation`, with rules: reuse a matching incident's fix, treat exit code 137 as memory, and say what is missing instead of guessing. The user message contains the extracted signals, the memory matches with their scores, and the compacted log. The call uses `response_format: { type: "json_object" }`, temperature 0.2 and at most 800 output tokens.
 

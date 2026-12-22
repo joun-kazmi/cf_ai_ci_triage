@@ -37,8 +37,9 @@ Browser (React chat + triage card)
    │  WebSocket: chat stream + agent state sync
    ▼
 Worker ── routeAgentRequest ──► ChatAgent (Durable Object, one per browser session)
-                                   │  chat: Llama 3.3 with tools
-                                   │    triageLog · getLatestTriage · searchPastIncidents · getFailureStats
+                                   │  pasted log → detected in code → starts the workflow
+                                   │  questions → Llama 3.3 with tools
+                                   │    getLatestTriage · searchPastIncidents · getFailureStats
                                    │
                                    │  runWorkflow / approveWorkflow / rejectWorkflow
                                    ▼
@@ -60,6 +61,7 @@ Full reasoning in [docs/DECISIONS.md](./docs/DECISIONS.md).
 - **The triage is a Workflow, not a prompt.** The order of steps is guaranteed by code, each step is retried on its own, and the run survives restarts while it waits for a person.
 - **A person approves every write to memory,** and can correct the category, root cause and fix first. A wrong answer saved as "confirmed" would mislead everyone after.
 - **Shared memory in Vectorize metadata.** Each incident's diagnosis is stored with its vector, so every session can read every incident while each browser keeps its own private chat.
+- **Logs are detected in code, not by the model.** A message with a concrete error or an exit code always starts a triage; questions go to the chat model. In testing, the model sometimes treated a short log as a question.
 - **Rate limits instead of a login** for the public demo: per visitor, 20 chat messages, 5 triages and 5 approvals per minute, checked before the model runs (`src/limits.ts`).
 - **Fixes for real model behaviour found in live testing:** doubled streaming output from Workers AI (`src/ai-stream-fix.ts`) and categories returned as a list (`normalizeCategory` in `src/diagnose.ts`).
 

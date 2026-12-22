@@ -12,7 +12,7 @@ The tests use the Node test runner (`node --test`) with `tsx` to load TypeScript
 
 | File                         | What it checks                                                                                                                                                                                                                                                                                                                                                                   |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `test/triage.test.ts`        | Headline choice (real error over the generic exit line, user questions skipped), `0 failed` summary lines ignored, a bare `Killed` line detected, exit code 137 hinted as infrastructure, normalization of IPs and paths, similarity ranking, log compaction                                                                                                                     |
+| `test/triage.test.ts`        | Headline choice (real error over the generic exit line, user questions skipped), `0 failed` summary lines ignored, a bare `Killed` line detected, exit code 137 hinted as infrastructure, logs told apart from questions (one-line logs from live testing accepted; questions and plain sentences rejected), normalization of IPs and paths, similarity ranking, log compaction  |
 | `test/ai-stream-fix.test.ts` | Duplicate `tool_calls` and `response` fields removed when an OpenAI-style delta is present, legacy-only chunks and `[DONE]` left alone, SSE lines split across network chunks handled                                                                                                                                                                                            |
 | `test/limits.test.ts`        | Limit keys per visitor and action, a visitor blocked after the limit while other actions and visitors are not, failing open when the limiter is missing or errors                                                                                                                                                                                                                |
 | `test/diagnose.test.ts`      | Diagnosis parsing from an object, from text and from a code fence; categories returned as a list or in other words (`["dependency"]`, "Dependency conflict"); fallback to the log's category hint; answers with no cause or fix rejected; a person's edits applied, blank or invalid edits ignored; embedding text built without duplicates; vectors without a diagnosis skipped |
@@ -76,6 +76,12 @@ Problems 2 and 3 were traced by calling the Workers AI REST API directly and rea
 | 6   | Pass. Answered from `getLatestTriage`, quoting the evidence lines.                                                                                                |
 
 Tests 7 to 9 have not been run live yet.
+
+## Live run 4: short logs (2026-12-22)
+
+**Problem found during live run 3.** One-line logs such as `FATAL: test suite timed out after 600s in job integration-tests, exit code 124` did not start a triage. The model treated them as questions, called `getLatestTriage`, and described the previous npm failure as the cause. Fixed by detecting logs in code (DECISIONS.md, D14).
+
+**Result after the fix (local):** in a new session, the sample log started a triage; the one-line timeout log started its own triage with the fixed reply; "How sure are you about this one?" was answered from the timeout triage (`flaky_test`, medium confidence), not the npm one.
 
 ## Live run 3: rate limits (2026-12-22)
 

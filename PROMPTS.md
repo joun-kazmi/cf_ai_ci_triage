@@ -88,3 +88,9 @@ Live results after the fixes: the sample log matched the stored ERESOLVE inciden
 
 - Added `src/limits.ts` and two Rate Limiting bindings: 20 chat messages, 5 triages and 5 approvals per visitor per minute, plus a cap on log size. Unit tests grew to 26.
 - Live testing found that telling the model about the limit did not reach the user, so the check moved before the model runs. It also showed that the local simulator resets its counts after about 10 idle seconds, so the limit was verified on the deployed site instead.
+
+### 9. Short logs not triaged
+
+> Fix the issue found during live testing: short logs are not triaged, and the answer then describes an older run.
+
+**Outcome:** log detection moved from the model to code (`looksLikeLog`, DECISIONS.md D14), the `triageLog` tool was removed, and three unit tests were added with the inputs that failed in live testing. Unit tests grew to 29.

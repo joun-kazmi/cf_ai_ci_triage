@@ -120,7 +120,7 @@ Status values: **Accepted** (in the code today), **Planned** (agreed, not built 
 
 **Context.** In the first version, the chat model ran the steps itself by calling tools in the order the prompt asked. Nothing enforced that order, a failed step meant a failed chat turn, and the approval lived inside one chat turn.
 
-**Decision.** `TriageWorkflow` (Agents SDK `AgentWorkflow`) runs five steps: extract signature, search memory, diagnose, wait for approval, save. The chat agent starts it with `runWorkflow`, receives progress through `onWorkflowProgress`, and keeps it in agent state, which the SDK syncs to the UI. The chat model's only job for a new log is to call `triageLog`.
+**Decision.** `TriageWorkflow` (Agents SDK `AgentWorkflow`) runs five steps: extract signature, search memory, diagnose, wait for approval, save. The chat agent starts it with `runWorkflow`, receives progress through `onWorkflowProgress`, and keeps it in agent state, which the SDK syncs to the UI. At first the chat model started a run by calling a `triageLog` tool; D14 replaced that with detection in code.
 
 **Why.**
 
@@ -215,3 +215,24 @@ Status values: **Accepted** (in the code today), **Planned** (agreed, not built 
 - **Not identity.** Limits do not say who approved an incident. For a real team, Cloudflare Access plus per-team memory is the next step (ROADMAP.md, item 3).
 
 **Testing note.** The local simulator keeps counts in a small Durable Object that is shut down after about 10 idle seconds, which resets them. So a local test only shows the limit when the requests are a few seconds apart. The production check above is the reliable one.
+
+---
+
+## D14. Detect pasted logs in code, not with the model
+
+**Status:** Accepted
+
+**Context.** The chat model decided whether a message was a log by choosing to call a `triageLog` tool. In live testing it often did not for short logs: a one-line paste such as `FATAL: test suite timed out ..., exit code 124` was treated as a question. The model then called `getLatestTriage`, which returned the previous run, and described an unrelated npm failure as the cause of the timeout.
+
+**Decision.** `looksLikeLog` in `src/triage.ts` decides. A message is a log when one of its error lines (questions excluded) is a concrete error, such as `Error:`, `npm ERR!`, `FAILED`, `panic:`, `[ERROR]` or `##[error]`, or names an exit code. A log starts the workflow straight away, with a fixed reply naming the error, and the model is not called. Everything else goes to the chat model, which no longer has a `triageLog` tool.
+
+**Why.**
+
+- Starting a triage is the most important action in the app, so it should not depend on the model's choice.
+- `getLatestTriage` now always refers to the log the user just pasted, which removes the stale answer.
+- One less model call per log, and the decision is unit tested with the exact inputs that failed.
+
+**Cost.**
+
+- **Plain words are not enough.** A sentence such as "the build failed again" is treated as a question, because "failed" alone is not a concrete error. A log with no error line and no exit code is not triaged.
+- **Questions that include a log start a triage**, which is what the user wants in practice ("Why did this fail?" followed by the log).
