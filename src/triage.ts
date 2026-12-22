@@ -37,7 +37,7 @@ const LEADING_TIMESTAMP =
 // Matches plain words ("error", "failed") and error class names ("TypeError",
 // "AssertionError", "NullPointerException"), which have no word boundary before "Error"
 const ERROR_LINE =
-  /(\b(error|errors|fail|failed|failure|exception|panic|fatal|traceback|timed out|timeout|refused|ECONNRESET|ENOTFOUND|ENOENT|EACCES|ERESOLVE|OOMKilled|out of memory|segmentation fault|exit code [1-9]\d*|exited with code [1-9]\d*|assert)\b|[a-z](Error|Exception)\b)/i;
+  /(\b(error|errors|fail|failed|failure|exception|panic|fatal|traceback|timed out|timeout|refused|ECONNRESET|ENOTFOUND|ENOENT|EACCES|ERESOLVE|OOMKilled|out of memory|segmentation fault|exit code [1-9]\d*|exited with code [1-9]\d*|assert)\b|[a-z](Error|Exception)\b|^killed$)/i;
 
 // Lines that name a concrete error, used to pick the headline
 const STRONG_ERROR =

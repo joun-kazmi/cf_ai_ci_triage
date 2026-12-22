@@ -84,3 +84,11 @@ test("extractSignature skips the user's question above the log", () => {
   assert.equal(sig.headline, "npm ERR! code ERESOLVE");
   assert.ok(!sig.keyLines.includes("Why did this build fail?"));
 });
+
+test("extractSignature treats a bare 'Killed' line as an error line", () => {
+  const sig = extractSignature(
+    "webpack building\nKilled\nError: Process completed with exit code 137."
+  );
+  assert.ok(sig.keyLines.includes("Killed"));
+  assert.equal(sig.headline, "Error: Process completed with exit code 137.");
+});

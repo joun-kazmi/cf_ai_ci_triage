@@ -18,7 +18,7 @@
     "format": "oxfmt --write .",
     "lint": "oxlint src/",
     "check": "oxfmt --check . && oxlint src/ && tsc",
-    "test": "node --test 'test/*.test.ts'"
+    "test": "node --import tsx --test 'test/*.test.ts'"
   },
   "dependencies": {
     "@cloudflare/ai-chat": "^0.9.3",
@@ -45,6 +45,7 @@
     "oxfmt": "^0.56.0",
     "oxlint": "^1.71.0",
     "tailwindcss": "^4.3.1",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.3",
     "vite": "^8.1.0",
     "wrangler": "^4.113.0"
