@@ -108,8 +108,11 @@ export function TriageCard({
       {run.matches && (
         <div>
           <Text size="xs" variant="secondary" bold>
-            Team memory (
-            {run.memorySource === "keyword" ? "keyword search" : "Vectorize"})
+            Team memory
+            {run.matches.length > 0 &&
+              (run.memorySource === "keyword"
+                ? " (keyword search)"
+                : " (Vectorize)")}
           </Text>
           {run.matches.length === 0 ? (
             <Text size="xs" variant="secondary">
@@ -121,6 +124,9 @@ export function TriageCard({
                 <li key={m.id} className="text-xs text-kumo-default">
                   <span className="font-mono">{m.score.toFixed(2)}</span>{" "}
                   {m.headline}{" "}
+                  <Badge variant="secondary">
+                    {m.source === "seed" ? "sample" : "saved by a visitor"}
+                  </Badge>{" "}
                   <span className="text-kumo-inactive">→ {m.fix}</span>
                 </li>
               ))}
