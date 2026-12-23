@@ -129,8 +129,11 @@ export class TriageWorkflow extends AgentWorkflow<
 
     // 5. Save to shared memory (Vectorize) and to this session's history
     await this.reportProgress({ stage: "save", status: "running" });
+    // The id comes from the workflow instance, not a random value, so if
+    // this step is retried after the write succeeded it overwrites the same
+    // vector instead of saving a second copy
     const incidentId = await step.do("save to memory", async () => {
-      const id = crypto.randomUUID();
+      const id = this.workflowId;
       const createdAt = new Date().toISOString();
       await saveToMemory(this.env, id, embeddingText(signature), {
         headline: signature.headline,
