@@ -62,6 +62,7 @@ Full reasoning in [docs/DECISIONS.md](./docs/DECISIONS.md).
 - **A person approves every write to memory,** and can correct the category, root cause and fix first. A wrong answer saved as "confirmed" would mislead everyone after.
 - **Shared memory in Vectorize metadata.** Each incident's diagnosis is stored with its vector, so every session can read every incident while each browser keeps its own private chat.
 - **Logs are detected in code, not by the model.** A message with a concrete error or an exit code always starts a triage; questions go to the chat model. In testing, the model sometimes treated a short log as a question.
+- **Secrets are masked before they are stored**, in the browser and again on the server. Paste sample or cleaned logs anyway: pattern matching cannot catch every secret.
 - **Rate limits instead of a login** for the public demo: per visitor, 20 chat messages, 5 triages and 5 approvals per minute, checked before the model runs (`src/limits.ts`).
 - **Fixes for real model behaviour found in live testing:** doubled streaming output from Workers AI (`src/ai-stream-fix.ts`) and categories returned as a list (`normalizeCategory` in `src/diagnose.ts`).
 
@@ -82,7 +83,8 @@ Things to try:
 
 - Click **Try a sample failing log** (npm `ERESOLVE`). Watch the five steps complete in the triage card, review the diagnosis, then approve or reject.
 - Correct the fix before approving, then open the app in a private window (a new session) and paste a similar log. After a minute or two, your saved fix is the top match.
-- Paste a log ending in `exit code 137`. It is diagnosed as out of memory, not a code bug.
+- Paste a log with `Killed` and `exit code 137`. It is diagnosed as out of memory, not a code bug, because the log shows the kill.
+- Paste a log that contains a token or a password in a URL. A toast says it was masked, and only `[REDACTED]` is stored.
 - Ask a follow-up such as "How sure are you?" The agent answers from the workflow's result.
 
 ## Deploying
@@ -109,6 +111,7 @@ src/
   triage.ts         # Log parsing: signatures, normalization, compaction, similarity
   ai-stream-fix.ts  # Removes duplicated chunks from the Workers AI stream
   limits.ts         # Per-visitor rate limits and the log size cap
+  redact.ts         # Masks tokens, keys and passwords in pasted logs
   seed.ts           # Sample incidents so memory is not empty in a demo
   app.tsx           # Chat UI (Kumo components)
   TriageCard.tsx    # Live triage progress, editable diagnosis, Approve / Reject

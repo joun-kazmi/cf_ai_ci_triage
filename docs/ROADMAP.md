@@ -8,6 +8,7 @@ Ordered by value for the effort. Each item says what done looks like.
 - **Vectorize memory** shared across sessions, with seeding and a keyword fallback (D9, D10).
 - **Private chat per browser** instead of one shared agent instance (D10).
 - **Rate limits per visitor** for the public demo (D13).
+- **Secret masking** in the browser and on the server (D15), and removal of the unused MCP client (D16).
 - **Deployed** to https://cf-ai-ci-triage.joun-kazmi.workers.dev. The sample log, Vectorize recall and reject were checked on the live URL.
 
 ## Now: finish the assignment
@@ -34,9 +35,9 @@ Move incident history from per-session SQLite to D1 so `getFailureStats` and an 
 
 Accept a GitHub Actions run or job URL and fetch the failed job's log with a GitHub token stored as a Worker secret. This removes copy and paste, which is the biggest friction today.
 
-### 6. Secret redaction
+### 6. Better secret detection
 
-Before a log is stored or sent to the model, mask values that look like tokens, keys, passwords in URLs, and internal hostnames.
+Masking covers common token formats today (D15). Add entropy-based detection for unknown formats, and an option to mask internal hostnames and IP addresses.
 
 ### 7. Insights panel
 

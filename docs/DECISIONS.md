@@ -236,3 +236,29 @@ Status values: **Accepted** (in the code today), **Planned** (agreed, not built 
 
 - **Plain words are not enough.** A sentence such as "the build failed again" is treated as a question, because "failed" alone is not a concrete error. A log with no error line and no exit code is not triaged.
 - **Questions that include a log start a triage**, which is what the user wants in practice ("Why did this fail?" followed by the log).
+
+---
+
+## D15. Mask secrets in the browser, and again on the server
+
+**Status:** Accepted
+
+**Context.** CI logs often contain tokens, keys and connection strings. A pasted log is saved in the chat history, passed to the workflow, and sent to the model.
+
+**Decision.** `redactSecrets` (`src/redact.ts`) replaces common secret formats with `[REDACTED]`: GitHub, AWS, Slack, npm, Google and Stripe tokens, JWTs, bearer tokens, passwords in URLs, assignments such as `DB_PASSWORD=...`, and private key blocks. It runs in the browser before the message is sent, and a toast says how many values were masked. It runs again on the server before a log reaches the workflow or the model. The UI also asks people to paste sample or cleaned logs.
+
+**Why in the browser.** The chat SDK saves each message before the server code sees it, so masking only on the server would still store the raw value. The server pass covers any other client.
+
+**Cost.** Pattern matching misses secrets in unusual formats and can occasionally mask a harmless value. That is why the warning stays next to the input.
+
+---
+
+## D16. Remove the MCP client kept from the starter template
+
+**Status:** Accepted
+
+**Context.** The starter template lets any visitor connect an outside MCP server by URL, and its tools are then passed to the chat model. This app does not need it.
+
+**Decision.** Removed the MCP panel, the `addServer` and `removeServer` methods, the OAuth callback and route, and the MCP tools in the chat.
+
+**Why.** It made the Worker connect to any URL a visitor typed and gave the model tools nobody had reviewed, for no benefit to triage. Removing unused features is the cheapest way to reduce what can go wrong.

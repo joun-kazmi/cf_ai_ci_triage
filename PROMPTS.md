@@ -100,3 +100,24 @@ Live results after the fixes: the sample log matched the stored ERESOLVE inciden
 > Fix the weak keyword matches shown for new failures.
 
 **Outcome:** scored the sample headlines against the seed incidents (real matches 0.5 and above, unrelated pairs 0.23 or below) and raised the keyword fallback cutoff from 0.2 to 0.35, with a unit test for both cases. Unit tests grew to 30.
+
+## Phase 6: External review
+
+### 11. Review findings
+
+> Here is a review of the project. Check whether each finding holds against the code, and give its priority, complexity and an effort estimate.
+
+**Outcome:** all ten findings matched the code. I kept shared memory as it is, because scoping it to each browser would remove the cross-session recall that shows the product's value, and asked for the recommended set instead.
+
+### 12. Fixes from the review
+
+> Build the recommended set.
+
+**Outcome:**
+
+- Removed the MCP client kept from the starter template (DECISIONS.md, D16).
+- Added secret masking in the browser and on the server, with a warning under the chat box (D15).
+- Approval edits are checked on the server, the card recovers if approval fails, and the save step uses the workflow id so a retry cannot save a copy.
+- The diagnosis prompt treats the log and past incidents as untrusted data, and describes exit code 137 as SIGKILL that needs supporting evidence before blaming memory.
+- Memory matches are labelled as samples or saved by a visitor, and the docs describe sessions as anonymous separation, not authenticated privacy.
+- Unit tests grew to 36.

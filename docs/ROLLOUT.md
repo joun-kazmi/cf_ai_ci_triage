@@ -53,11 +53,11 @@ The last metric matters most. Faster triage of the same flaky test every week is
 
 ## Risks and how to handle them
 
-| Risk                                                 | Mitigation                                                                                                               |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| Confident but wrong diagnoses erode trust            | Always show confidence and quote the log lines used; human approval before anything is saved; weekly review in the pilot |
-| Memory fills with poor or outdated fixes             | Approval on save; show the date of each match; allow an incident to be edited or retired                                 |
-| Secrets in logs are stored or sent to the model      | Redaction before storage (ROADMAP item 6); keep data on Cloudflare; set a retention period                               |
-| Engineers stop reading logs and lose debugging skill | Answers quote the exact lines and explain the reasoning, so they teach rather than hide the log                          |
-| Cost grows with automatic triage on every failure    | Compaction keeps prompts small; triage only failed runs on protected branches at first; track cost per triage            |
-| Model or provider changes break behaviour            | Evaluation set run on every change (ROADMAP "Later"); unit tests on the stream format (see DECISIONS.md, D6)             |
+| Risk                                                 | Mitigation                                                                                                                                      |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Confident but wrong diagnoses erode trust            | Always show confidence and quote the log lines used; human approval before anything is saved; weekly review in the pilot                        |
+| Memory fills with poor or outdated fixes             | Approval on save; show the date of each match; allow an incident to be edited or retired                                                        |
+| Secrets in logs are stored or sent to the model      | Masking in the browser and on the server (DECISIONS.md D15), better detection (ROADMAP item 6); keep data on Cloudflare; set a retention period |
+| Engineers stop reading logs and lose debugging skill | Answers quote the exact lines and explain the reasoning, so they teach rather than hide the log                                                 |
+| Cost grows with automatic triage on every failure    | Compaction keeps prompts small; triage only failed runs on protected branches at first; track cost per triage                                   |
+| Model or provider changes break behaviour            | Evaluation set run on every change (ROADMAP "Later"); unit tests on the stream format (see DECISIONS.md, D6)                                    |

@@ -106,7 +106,7 @@ Workflows store each `step.do` result. If the diagnose step fails, it is retried
 
 - **Index:** `ci-incidents`, 768 dimensions (`@cf/baai/bge-base-en-v1.5`), cosine metric.
 - **What is embedded:** the headline plus up to five distinct key lines (`embeddingText`), at most 1,500 characters. Timestamps are already stripped by the parser.
-- **Vector id:** a random UUID for confirmed incidents, `seed-1` to `seed-10` for samples.
+- **Vector id:** the workflow instance id for confirmed incidents, so a retried save step overwrites the same vector instead of adding a copy; `seed-1` to `seed-10` for samples.
 - **Metadata:** `headline`, `category`, `rootCause`, `fix`, `source` (`seed` or `user`), `createdAt`.
 - **Threshold:** matches below a cosine score of 0.8 are dropped. In live testing the same failure from different projects scored 0.87 to 0.98 and an unrelated incident scored 0.72.
 - **Seeding:** every agent start calls `ensureSeeded`, which checks for `seed-1` and only embeds and upserts the samples if it is missing. Upserts use fixed ids, so running it twice is harmless.
@@ -163,16 +163,17 @@ A pasted message is compacted when it has more than 150 lines or 12,000 characte
 ## Security and privacy
 
 - **No secrets in code.** Workers AI and Vectorize are reached through bindings. No API keys are stored.
-- **Isolation.** Each browser has its own Durable Object, so chats and triage runs are private to it.
+- **Anonymous session separation.** Each browser gets a random session id in localStorage and its own Durable Object, so chats and triage runs are kept apart. This is separation, not authenticated privacy: there is no sign-in, and anyone holding a session id could open that session.
 - **Shared memory holds only confirmed summaries.** Vectorize stores the headline and the approved category, root cause and fix, not the full log.
-- **Human approval for writes.** Nothing reaches shared memory without a person clicking Approve on the exact values.
-- **Logs can contain secrets.** The full pasted log is kept in that session's chat history and passed to the workflow. Redacting secret patterns before storage is on the roadmap.
+- **Human approval for writes.** Nothing reaches shared memory without a person clicking Approve on the exact values. The edits sent with an approval are checked on the server (known category, text only, at most 2,000 characters each), and the card returns to "Needs your review" if approval fails.
+- **Secrets in logs are masked.** `src/redact.ts` replaces common tokens (GitHub, AWS, Slack, npm, Google, Stripe, JWTs, bearer tokens), passwords in URLs, secret assignments and private key blocks with `[REDACTED]`. It runs in the browser before a message is sent, so the raw value is never stored, and again on the server before a log reaches the workflow or the model. Pattern matching cannot catch every secret, so the UI asks people to paste sample or cleaned logs (D15).
+- **Logs are untrusted input.** The diagnosis prompt wraps the log and past incidents in `<log>` and `<past_incidents>` tags and tells the model never to follow instructions inside them. The chat prompt has the same rule. The diagnosis call has no tools, and a person approves every save, so an injected instruction can at worst produce a wrong diagnosis on screen.
 - **Abuse limits.** Per visitor IP: 20 chat messages, 5 triage starts and 5 approvals per minute (Cloudflare Rate Limiting binding), and logs over 500,000 characters are refused. Checked before the model runs, with a fixed reply (`src/limits.ts`, DECISIONS.md D13).
-- **Network.** The agent makes no outbound HTTP calls of its own. The only outside calls are to MCP servers a user adds in the UI (a feature kept from the starter template).
+- **Network.** The agent makes no outbound HTTP calls of its own. The starter template's MCP client, which let any visitor connect an outside server and pass its tools to the model, was removed (D16).
 
 ## Limits today
 
-- **Anyone can write to shared memory.** There is no sign-in, so any visitor can approve an incident into the shared index, within the rate limits. Fine for a demo; a real rollout needs authentication and per-team indexes.
+- **Anyone can write to shared memory.** There is no sign-in, so any visitor can approve an incident into the shared index, within the rate limits. The triage card labels each match as a sample or "saved by a visitor", so a reviewer can tell them apart. Fine for a demo; a real rollout needs authentication and per-team indexes.
 - **Rate limits are approximate and per IP.** A burst can get a few extra requests through, and people behind one network share a limit. There is no daily total across all visitors (D13).
 - **Stats and the keyword fallback are per session.** `getFailureStats` counts only this session's history plus the samples. Team-wide stats need a shared store such as D1.
 - **New memory is not instant.** Vectorize takes a minute or two to make a new incident searchable.
